@@ -110,7 +110,7 @@ const App = (() => {
                 if (res.packageName) {
                     resolvedPackage = res.packageName;
                 } else {
-                    showError(`Could not resolve "${route.mid}" to a package. Check docsAndTags.csv.`);
+                    showError(`Could not resolve "${route.mid}" to a package. Verify the MID is correct or that DOCS_AND_TAGS_URL is configured.`);
                 }
             } catch (err) {
                 showError(`MID resolution failed: ${err.message}`);
@@ -167,7 +167,7 @@ const App = (() => {
             const raw = localStorage.getItem(PKG_CACHE_KEY);
             if (raw) {
                 const { data, timestamp } = JSON.parse(raw);
-                if (Date.now() - timestamp < PKG_CACHE_TTL) {
+                if (Date.now() - timestamp < PKG_CACHE_TTL && data.length > 0) {
                     Components.renderPackageList(pkgListContainer, data, {
                         onSelect: (pkg) => Router.navigate({ package: pkg })
                     });
@@ -180,6 +180,10 @@ const App = (() => {
         showLoading();
         try {
             const packages = await Api.getPackageDirectory();
+            if (!packages.length) {
+                showView('welcome');
+                return;
+            }
             try {
                 localStorage.setItem(PKG_CACHE_KEY, JSON.stringify({ data: packages, timestamp: Date.now() }));
             } catch { /* ignore storage quota errors */ }

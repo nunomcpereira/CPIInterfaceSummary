@@ -9,7 +9,6 @@
 require('dotenv').config();
 const express = require('express');
 const path = require('path');
-const fs = require('fs');
 const cors = require('cors');
 const cpiApi = require('./cpiApi');
 const llmService = require('./llmService');
@@ -37,14 +36,20 @@ function validateEnv(req, res, next) {
 }
 
 // ═════════════════════════════════════════════════
-// CSV: docsAndTags.csv for MID ↔ Package mapping
+// Docs data: loaded from DOCS_AND_TAGS_URL for MID ↔ Package mapping
 // ═════════════════════════════════════════════════
 let csvRows = [];
 
-function loadCsv() {
+async function loadDocsFromUrl() {
+    const url = process.env.DOCS_AND_TAGS_URL;
+    if (!url) {
+        console.log('  ℹ️  DOCS_AND_TAGS_URL not set — package directory, MID resolution and technical documentation are disabled');
+        return;
+    }
     try {
-        const csvPath = path.join(__dirname, '..', 'docsAndTags.csv');
-        const raw = fs.readFileSync(csvPath, 'utf-8');
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const raw = await res.text();
         const lines = raw.split(/\r?\n/).filter(l => l.trim());
         if (lines.length < 2) return;
         // Header: "Package Name";"Globe ID";"Globe Ref";"QDocs Link";"MID references";"JIRA references"
@@ -59,39 +64,43 @@ function loadCsv() {
                 jiraReferences: cols[5] || ''
             };
         });
-        console.log(`  📄  Loaded ${csvRows.length} rows from docsAndTags.csv`);
+        console.log(`  📄  Loaded ${csvRows.length} rows from ${url}`);
     } catch (err) {
-        console.warn('  ⚠️  Could not load docsAndTags.csv:', err.message);
+        console.warn('  ⚠️  Could not load docs data from URL:', err.message);
     }
 }
-
-loadCsv();
 
 // ── Health check ────────────────────────────────
 app.get('/api/health', (_req, res) => {
     const configured = {};
     for (const env of ENVIRONMENTS) {
-        configured[env] = !!process.env[`${env}_CPI_HOST`] && !!process.env[`${env}_CLIENT_ID`];
+        if (!!process.env[`${env}_CPI_HOST`] && !!process.env[`${env}_CLIENT_ID`]) {
+            configured[env] = true;
+        }
     }
-    res.json({ status: 'ok', environments: configured, csvRows: csvRows.length });
+    res.json({ status: 'ok', environments: configured, docsEnabled: csvRows.length > 0 });
 });
 
 // ── Environments list ───────────────────────────
 app.get('/api/environments', (_req, res) => {
-    const envs = ENVIRONMENTS.map(env => ({
-        id: env,
-        name: env,
-        configured: !!process.env[`${env}_CPI_HOST`] && !!process.env[`${env}_CLIENT_ID`],
-        host: process.env[`${env}_CPI_HOST`] || null
-    }));
+    const envs = ENVIRONMENTS
+        .filter(env => !!process.env[`${env}_CPI_HOST`] && !!process.env[`${env}_CLIENT_ID`])
+        .map(env => ({
+            id: env,
+            name: env,
+            configured: true,
+            host: process.env[`${env}_CPI_HOST`]
+        }));
     // ALL is a special aggregation pseudo-environment shown after the real ones
-    envs.push({
-        id: 'ALL',
-        name: 'ALL Environments',
-        configured: envs.some(e => e.configured),
-        host: null,
-        isAggregate: true
-    });
+    if (envs.length > 0) {
+        envs.push({
+            id: 'ALL',
+            name: 'ALL Environments',
+            configured: true,
+            host: null,
+            isAggregate: true
+        });
+    }
     res.json(envs);
 });
 
@@ -355,6 +364,8 @@ app.get('*', (_req, res) => {
     res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
 
-app.listen(PORT, () => {
-    console.log(`\n  🚀  CPI Interface Summary running at  http://localhost:${PORT}\n`);
+loadDocsFromUrl().then(() => {
+    app.listen(PORT, () => {
+        console.log(`\n  🚀  CPI Interface Summary running at  http://localhost:${PORT}\n`);
+    });
 });
