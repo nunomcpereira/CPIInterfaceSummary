@@ -369,7 +369,7 @@ app.post('/api/llm/mpl-insight', async (req, res) => {
         const insight = await llmService.getMplFailureInsight(errorMessage, { iflowName, status });
 
         // 3. Store in insight cache and on the MPL record
-        insightCache.set(errorMessage, iflowName, insight, process.env.LLM_MODEL || 'local-model');
+        insightCache.set(errorMessage, iflowName, insight, llmService.getConfiguredLlmInfo().model);
         if (messageGuid) insightCache.saveMplInsight(messageGuid, insight);
 
         res.json({ insight, cached: false });

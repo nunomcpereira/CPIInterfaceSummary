@@ -77,6 +77,27 @@ For example, `MPL_SEARCH_ADDITIONAL_FILTERS=IdTech,IdBusiness,SAP_Receiver` adds
 `SHOW_MPLS_SECTION`, `SHOW_CONFIGURATIONS_SECTION`, and `SHOW_URLS_SECTION` control whether the Messages, External Parameters, and Configured URLs sections are available in the dashboard.
 Leave these values blank to keep the default visible behavior, or set them to `false` to hide the corresponding UI.
 
+For AI insight generation, the app now supports two configuration styles:
+
+```bash
+# Preferred for OpenAI-hosted usage
+OPENAI_API_KEY=
+OPENAI_MODEL=gpt-4.1-mini
+OPENAI_BASE_URL=https://api.openai.com/v1
+
+# Optional for OpenAI organization/project scoping
+OPENAI_ORGANIZATION=
+OPENAI_PROJECT=
+
+# Backward-compatible for local or other OpenAI-compatible providers
+LLM_API_KEY=
+LLM_API_BASE=http://127.0.0.1:8050/v1
+LLM_MODEL=local-model
+```
+
+If `OPENAI_API_KEY` is set, the service defaults to the hosted OpenAI endpoint and uses `OPENAI_MODEL` when provided.
+If you want to keep using a local OpenAI-compatible server, leave `OPENAI_API_KEY` unset and continue using `LLM_API_BASE` and `LLM_MODEL`.
+
 #### How to get credentials
 
 1. In SAP BTP Cockpit, go to your subaccount → **Service Instances**
