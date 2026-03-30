@@ -11,12 +11,38 @@
  */
 
 const Components = (() => {
+    const ENV_ACCENT_MAP = {
+        DEV: '#0a6ed1',
+        TEST: '#e9730c',
+        PREPROD: '#8367c7',
+        PROD: '#107e3e',
+        ALL: 'linear-gradient(90deg, #0a6ed1, #e9730c, #8367c7, #107e3e)'
+    };
+
+    const ENV_ACCENT_PALETTE = ['#0a6ed1', '#e9730c', '#107e3e', '#8367c7', '#c0392b', '#008b8b', '#b7791f', '#1d4ed8'];
 
     // ── Helpers ──────────────────────────────────
 
     function esc(str) {
         if (!str) return '';
         return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function getEnvironmentAccent(envName) {
+        const normalized = String(envName || '').trim().toUpperCase();
+        if (!normalized) return ENV_ACCENT_PALETTE[0];
+        if (ENV_ACCENT_MAP[normalized]) return ENV_ACCENT_MAP[normalized];
+
+        let hash = 0;
+        for (let index = 0; index < normalized.length; index++) {
+            hash = ((hash << 5) - hash) + normalized.charCodeAt(index);
+            hash |= 0;
+        }
+        return ENV_ACCENT_PALETTE[Math.abs(hash) % ENV_ACCENT_PALETTE.length];
+    }
+
+    function environmentStyleAttr(envName, cssProperty = 'background') {
+        return `${cssProperty}:${esc(getEnvironmentAccent(envName))}`;
     }
 
     function formatDate(raw) {
@@ -364,17 +390,19 @@ const Components = (() => {
 
     // ── Package List (landing page) ──────────────
 
-    function renderPackageList(container, packages, { onSelect, filterText = '' }) {
+    function renderPackageList(container, packages, { onSelect, filterText = '', docsEnabled = true }) {
         const filtered = filterText
             ? packages.filter(p =>
                 p.packageName.toLowerCase().includes(filterText) ||
-                (p.midReferences || '').toLowerCase().includes(filterText))
+                (docsEnabled && (p.midReferences || '').toLowerCase().includes(filterText)))
             : packages;
+
+        const filterPlaceholder = docsEnabled ? 'Filter packages or MID…' : 'Filter packages…';
 
         let html = `
             <div class="filters-bar" style="margin-bottom:16px">
                 <div class="filter-group" style="flex:1">
-                    <input type="text" id="pkgFilter" class="search-input-dark" placeholder="Filter packages or MID…"
+                    <input type="text" id="pkgFilter" class="search-input-dark" placeholder="${esc(filterPlaceholder)}"
                            value="${esc(filterText)}" style="width:100%;max-width:400px" />
                 </div>
                 <span style="font-size:0.8rem;color:var(--color-text-secondary)">${filtered.length} interfaces</span>
@@ -410,7 +438,11 @@ const Components = (() => {
         const filterInput = container.querySelector('#pkgFilter');
         if (filterInput) {
             filterInput.addEventListener('input', () => {
-                renderPackageList(container, packages, { onSelect, filterText: filterInput.value.toLowerCase() });
+                renderPackageList(container, packages, {
+                    onSelect,
+                    filterText: filterInput.value.toLowerCase(),
+                    docsEnabled
+                });
             });
             // Keep focus after re-render
             if (filterText) {
@@ -440,7 +472,7 @@ const Components = (() => {
         const fleet = buildFleetHealth(environments, allEnvsData);
         const envMap = Object.fromEntries(fleet.entries.map(entry => [entry.env, entry]));
         container.innerHTML = environments.map(env => `
-            <a class="env-tile" data-env="${env.id}" href="${Router.buildUrl({ package: routeRef.package || pkg, mid: routeRef.mid, env: env.id })}">
+            <a class="env-tile" data-env="${env.id}" style="--env-accent:${esc(getEnvironmentAccent(env.id))}" href="${Router.buildUrl({ package: routeRef.package || pkg, mid: routeRef.mid, env: env.id })}">
                 <div class="env-tile-name">${esc(env.name)}</div>
                 <div class="env-tile-host">${esc(env.host || 'Not configured')}</div>
                 ${envMap[env.id]
@@ -466,7 +498,7 @@ const Components = (() => {
 
     // ── Overview ─────────────────────────────────
 
-    function renderOverview(container, iflows) {
+    function renderOverview(container, iflows, { showHealth = true, showMplsSection = true } = {}) {
         const health = buildPackageHealth(iflows);
         const counts = { COMPLETED: 0, FAILED: 0, PROCESSING: 0, OTHER: 0 };
         const allMpls = [];
@@ -487,7 +519,10 @@ const Components = (() => {
         // Extract FER_EnabledSubscribers from all configurations
         const enabledSubscribers = extractEnabledSubscribers(iflows);
 
-        let html = packageHealthMarkup(health, 'Package Health', 'This view combines deployment status, recent MPLs, and data completeness.');
+        let html = '';
+        if (showHealth) {
+            html = packageHealthMarkup(health, 'Package Health', 'This view combines deployment status, recent MPLs, and data completeness.');
+        }
 
         // MAIN deploy status row
         html += `<div class="overview-top-row">`;
@@ -495,12 +530,16 @@ const Components = (() => {
         html += `</div>`;
 
         // Status summary cards — clickable to jump to Messages tab with status filter
+        const cardClass = showMplsSection ? 'overview-card success clickable' : 'overview-card success';
+        const errorCardClass = showMplsSection ? 'overview-card error clickable' : 'overview-card error';
+        const warningCardClass = showMplsSection ? 'overview-card warning clickable' : 'overview-card warning';
+        const infoCardClass = showMplsSection ? 'overview-card info clickable' : 'overview-card info';
         html += `
             <div class="overview-grid">
-                <div class="overview-card success clickable" data-status="COMPLETED" title="View completed messages"><div class="overview-card-value">${counts.COMPLETED}</div><div class="overview-card-label">Completed</div></div>
-                <div class="overview-card error clickable" data-status="FAILED" title="View failed messages"><div class="overview-card-value">${counts.FAILED}</div><div class="overview-card-label">Failed</div></div>
-                <div class="overview-card warning clickable" data-status="PROCESSING" title="View processing messages"><div class="overview-card-value">${counts.PROCESSING}</div><div class="overview-card-label">Processing</div></div>
-                <div class="overview-card info clickable" data-status="" title="View all messages"><div class="overview-card-value">${counts.OTHER}</div><div class="overview-card-label">Other</div></div>
+                <div class="${cardClass}" data-status="COMPLETED" title="${showMplsSection ? 'View completed messages' : 'Messages section hidden'}"><div class="overview-card-value">${counts.COMPLETED}</div><div class="overview-card-label">Completed</div></div>
+                <div class="${errorCardClass}" data-status="FAILED" title="${showMplsSection ? 'View failed messages' : 'Messages section hidden'}"><div class="overview-card-value">${counts.FAILED}</div><div class="overview-card-label">Failed</div></div>
+                <div class="${warningCardClass}" data-status="PROCESSING" title="${showMplsSection ? 'View processing messages' : 'Messages section hidden'}"><div class="overview-card-value">${counts.PROCESSING}</div><div class="overview-card-label">Processing</div></div>
+                <div class="${infoCardClass}" data-status="" title="${showMplsSection ? 'View all messages' : 'Messages section hidden'}"><div class="overview-card-value">${counts.OTHER}</div><div class="overview-card-label">Other</div></div>
             </div>`;
 
         // iFlow deployment strip — with subscriber active/inactive badges
@@ -528,41 +567,43 @@ const Components = (() => {
         if (allMpls.length > 0) {
             allMpls.sort((a, b) => cmpDate(b.logStart, a.logStart));
             html += `<h3 class="dash-section-title">Recent Messages (latest 5)</h3>`;
-            html += mplTableLinked(allMpls.slice(0, 5));
+            html += showMplsSection ? mplTableLinked(allMpls.slice(0, 5)) : mplTable(allMpls.slice(0, 5), true);
         }
 
         container.innerHTML = html;
 
         // Wire clickable status cards → navigate to Messages tab with status filter
-        container.querySelectorAll('.overview-card.clickable').forEach(card => {
-            card.addEventListener('click', () => {
-                const status = card.dataset.status || '';
-                const route = Router.parse();
-                Router.navigate({
-                    package: route.package,
-                    mid: route.mid,
-                    env: route.env,
-                    section: 'mpls',
-                    status: status
+        if (showMplsSection) {
+            container.querySelectorAll('.overview-card.clickable').forEach(card => {
+                card.addEventListener('click', () => {
+                    const status = card.dataset.status || '';
+                    const route = Router.parse();
+                    Router.navigate({
+                        package: route.package,
+                        mid: route.mid,
+                        env: route.env,
+                        section: 'mpls',
+                        status: status
+                    });
                 });
             });
-        });
 
-        // Wire "recent messages" links to navigate to MPLs tab with expand hint
-        container.querySelectorAll('.mpl-link-row').forEach(row => {
-            row.addEventListener('click', (e) => {
-                e.preventDefault();
-                const guid = row.dataset.guid;
-                // Store the guid to auto-expand after the MPLs tab renders
-                sessionStorage.setItem('expandGuid', guid);
-                Router.navigate({
-                    package: Router.parse().package,
-                    mid: Router.parse().mid,
-                    env: Router.parse().env,
-                    section: 'mpls'
+            // Wire "recent messages" links to navigate to MPLs tab with expand hint
+            container.querySelectorAll('.mpl-link-row').forEach(row => {
+                row.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    const guid = row.dataset.guid;
+                    // Store the guid to auto-expand after the MPLs tab renders
+                    sessionStorage.setItem('expandGuid', guid);
+                    Router.navigate({
+                        package: Router.parse().package,
+                        mid: Router.parse().mid,
+                        env: Router.parse().env,
+                        section: 'mpls'
+                    });
                 });
             });
-        });
+        }
     }
 
     /**
@@ -739,19 +780,50 @@ const Components = (() => {
         container.innerHTML = html;
     }
 
+    function normalizeMplAdditionalFilterDefs(additionalFilters = []) {
+        return additionalFilters.map(name => ({
+            name,
+            slug: Router.slugifyFilterName(name)
+        }));
+    }
+
+    function getCustomHeaderValue(customHeaders, headerName) {
+        if (!customHeaders || !headerName) return '';
+
+        const target = String(headerName).toLowerCase();
+        const entries = Array.isArray(customHeaders)
+            ? customHeaders.map(item => [item.name, item.value])
+            : Object.entries(customHeaders);
+
+        for (const [name, value] of entries) {
+            if (String(name || '').toLowerCase() === target) {
+                return value || '';
+            }
+        }
+        return '';
+    }
+
+    function renderAdditionalMplFilterInputs(filterDefs, currentValues = {}, suffix = '') {
+        return filterDefs.map(def => `
+                <div class="filter-group">
+                    <label for="mplFilter${esc(def.slug)}${esc(suffix)}">${esc(def.name)}</label>
+                    <input type="text" id="mplFilter${esc(def.slug)}${esc(suffix)}" class="search-input-dark" placeholder="${esc(def.name)}…" style="width:140px" value="${esc(currentValues[def.slug] || '')}"/>
+                </div>`).join('');
+    }
+
     // ── Messages (MPLs) ──────────────────────────
 
-    function renderMPLs(container, iflows, { onRefresh, env, filters = {} }) {
+    function renderMPLs(container, iflows, { onRefresh, env, filters = {}, additionalFilters = [] }) {
         let allMpls = [];
         iflows.forEach(f => (f.mpls || []).forEach(m => allMpls.push({ ...m, _iflow: f.name || f.id })));
         allMpls.sort((a, b) => cmpDate(b.logStart, a.logStart));
+        const additionalFilterDefs = normalizeMplAdditionalFilterDefs(additionalFilters);
 
         // Read filter values from URL (passed via options)
         const urlStatus = (filters.status || '').toUpperCase();
         const urlMessage = filters.message || filters.mplid || '';
         const urlMessageType = filters.messagetype || '';
-        const urlIdBusiness = filters.idbusiness || '';
-        const urlIdTech = filters.idtech || '';
+        const urlAdditionalFilters = filters.additional || {};
         const urlTimeRange = filters.timerange || '';
 
         // Build status dropdown options with selected state from URL
@@ -810,20 +882,13 @@ const Components = (() => {
                     <label for="mplFilterMessageType">Message Type</label>
                     <input type="text" id="mplFilterMessageType" class="search-input-dark" placeholder="SAP_MessageType…" style="width:140px" value="${esc(urlMessageType)}"/>
                 </div>
-                <div class="filter-group">
-                    <label for="mplFilterIdBusiness">IdBusiness</label>
-                    <input type="text" id="mplFilterIdBusiness" class="search-input-dark" placeholder="IdBusiness…" style="width:120px" value="${esc(urlIdBusiness)}"/>
-                </div>
-                <div class="filter-group">
-                    <label for="mplFilterIdTech">IdTech</label>
-                    <input type="text" id="mplFilterIdTech" class="search-input-dark" placeholder="IdTech…" style="width:120px" value="${esc(urlIdTech)}"/>
-                </div>
+                ${renderAdditionalMplFilterInputs(additionalFilterDefs, urlAdditionalFilters)}
             </div>`;
 
         if (allMpls.length === 0) {
             html += `<div class="empty-state"><span class="empty-state-icon">📭</span><p>No messages found for this interface.</p></div>`;
         } else {
-            html += mplTableExpandable(allMpls, env);
+            html += mplTableExpandable(allMpls, env, additionalFilters);
         }
 
         container.innerHTML = html;
@@ -843,35 +908,41 @@ const Components = (() => {
         // Expand/collapse handlers
         wireExpandableRows(container, env);
 
-        // ── Client-side filters: MPL ID, Message Type, IdBusiness, IdTech, Time range ──
+        // ── Client-side filters: MPL ID, Message Type, configured headers, Time range ──
         const filterGuid = container.querySelector('#mplFilterGuid');
         const filterMessageType = container.querySelector('#mplFilterMessageType');
-        const filterIdBusiness = container.querySelector('#mplFilterIdBusiness');
-        const filterIdTech = container.querySelector('#mplFilterIdTech');
+        const additionalFilterInputs = Object.fromEntries(additionalFilterDefs.map(def => [
+            def.slug,
+            container.querySelector(`#mplFilter${CSS.escape(def.slug)}`)
+        ]));
         const statusSelect = container.querySelector('#mplStatus');
         const timeRangeSelect = container.querySelector('#mplTimeRange');
 
         function applyMplFilters() {
             const fGuid = (filterGuid ? filterGuid.value : '').toLowerCase().trim();
             const fMessageType = (filterMessageType ? filterMessageType.value : '').toLowerCase().trim();
-            const fBiz  = (filterIdBusiness ? filterIdBusiness.value : '').toLowerCase().trim();
-            const fTech = (filterIdTech ? filterIdTech.value : '').toLowerCase().trim();
+            const fAdditional = Object.fromEntries(additionalFilterDefs.map(def => [
+                def.slug,
+                (additionalFilterInputs[def.slug] ? additionalFilterInputs[def.slug].value : '').toLowerCase().trim()
+            ]));
             const cutoff = timeRangeToDateFrom(timeRangeSelect ? timeRangeSelect.value : '');
 
             container.querySelectorAll('.mpl-row').forEach(row => {
                 const guid       = (row.dataset.guid || '').toLowerCase();
                 const messageType = (row.dataset.messagetype || '').toLowerCase();
-                const idBusiness = (row.dataset.idbusiness || '').toLowerCase();
-                const idTech     = (row.dataset.idtech || '').toLowerCase();
                 const logStart   = row.dataset.logstart || '';
 
                 const matchGuid = !fGuid || guid.includes(fGuid);
                 const matchMessageType = !fMessageType || messageType.includes(fMessageType);
-                const matchBiz  = !fBiz  || idBusiness.includes(fBiz);
-                const matchTech = !fTech || idTech.includes(fTech);
+                const matchAdditional = additionalFilterDefs.every(def => {
+                    const currentFilter = fAdditional[def.slug];
+                    if (!currentFilter) return true;
+                    const rowValue = (row.getAttribute(`data-filter-${def.slug}`) || '').toLowerCase();
+                    return rowValue.includes(currentFilter);
+                });
                 const matchTime = !cutoff || (logStart && parseTs(logStart) >= new Date(cutoff).getTime());
 
-                const show = matchGuid && matchMessageType && matchBiz && matchTech && matchTime;
+                const show = matchGuid && matchMessageType && matchAdditional && matchTime;
                 row.style.display = show ? '' : 'none';
                 // Also hide the detail row
                 const detailRow = container.querySelector(`#detail-${CSS.escape(row.dataset.guid)}`);
@@ -884,23 +955,24 @@ const Components = (() => {
             const currentStatus = statusSelect ? statusSelect.value : '';
             const currentMessage = filterGuid ? filterGuid.value.trim() : '';
             const currentMessageType = filterMessageType ? filterMessageType.value.trim() : '';
-            const currentIdBusiness = filterIdBusiness ? filterIdBusiness.value.trim() : '';
-            const currentIdTech = filterIdTech ? filterIdTech.value.trim() : '';
             const currentTimeRange = timeRangeSelect ? timeRangeSelect.value : '';
+            const currentAdditionalFilters = Object.fromEntries(additionalFilterDefs.map(def => [
+                def.slug,
+                additionalFilterInputs[def.slug] ? additionalFilterInputs[def.slug].value.trim() : ''
+            ]));
 
             Router.replaceFilters({
                 status: currentStatus,
                 message: currentMessage,
                 messagetype: currentMessageType,
-                idtech: currentIdTech,
-                idbusiness: currentIdBusiness,
                 mplid: '',
-                timerange: currentTimeRange
+                timerange: currentTimeRange,
+                additionalFilters: currentAdditionalFilters
             });
         }
 
         // Wire input events for client-side filters + URL sync
-        [filterGuid, filterMessageType, filterIdBusiness, filterIdTech].forEach(el => {
+        [filterGuid, filterMessageType, ...Object.values(additionalFilterInputs)].forEach(el => {
             if (el) {
                 el.addEventListener('input', () => {
                     applyMplFilters();
@@ -925,7 +997,7 @@ const Components = (() => {
         }
 
         // Apply client-side filters immediately if URL had filter values
-        if (urlMessage || urlMessageType || urlIdBusiness || urlIdTech || urlTimeRange) {
+        if (urlMessage || urlMessageType || urlTimeRange || Object.values(urlAdditionalFilters).some(Boolean)) {
             applyMplFilters();
         }
 
@@ -975,7 +1047,8 @@ const Components = (() => {
     }
 
     /** MPL table with expandable rows — clicking a row toggles detail panel */
-    function mplTableExpandable(mpls, env) {
+    function mplTableExpandable(mpls, env, additionalFilters = []) {
+        const additionalFilterDefs = normalizeMplAdditionalFilterDefs(additionalFilters);
         let html = `<div class="table-wrapper"><table class="mpl-table">
             <thead><tr>
                 <th></th>
@@ -991,10 +1064,9 @@ const Components = (() => {
         mpls.forEach((m, i) => {
             const guid = m.messageGuid || '';
             const ch = m.customHeaders || {};
-            const messageType = ch.SAP_MessageType || ch.sap_messagetype || ch.SAPMessageType || ch.sapMessageType || '';
-            const idBusiness = ch.IdBusiness || ch.idBusiness || '';
-            const idTech = ch.IdTech || ch.idTech || '';
-            html += `<tr class="mpl-row" data-guid="${esc(guid)}" data-iflow="${esc(m._iflow || m.integrationFlowName || '')}" data-status="${esc(m.status || '')}" data-env="${esc(env)}" data-messagetype="${esc(messageType)}" data-idbusiness="${esc(idBusiness)}" data-idtech="${esc(idTech)}" data-logstart="${esc(m.logStart || '')}">
+            const messageType = getCustomHeaderValue(ch, 'SAP_MessageType') || getCustomHeaderValue(ch, 'SAPMessageType');
+            const additionalFilterAttrs = additionalFilterDefs.map(def => ` data-filter-${esc(def.slug)}="${esc(getCustomHeaderValue(ch, def.name))}"`).join('');
+            html += `<tr class="mpl-row" data-guid="${esc(guid)}" data-iflow="${esc(m._iflow || m.integrationFlowName || '')}" data-status="${esc(m.status || '')}" data-env="${esc(env)}" data-messagetype="${esc(messageType)}" data-logstart="${esc(m.logStart || '')}"${additionalFilterAttrs}>
                 <td class="expand-toggle" title="Click to expand">▶</td>
                 <td>${statusBadge(m.status)}</td>
                 <td class="flow-name-cell">${esc(m._iflow || m.integrationFlowName || '')}</td>
@@ -1018,11 +1090,48 @@ const Components = (() => {
         return html;
     }
 
+    function copyTextToClipboard(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            return navigator.clipboard.writeText(text).catch(() => fallbackCopyTextToClipboard(text));
+        }
+        return fallbackCopyTextToClipboard(text);
+    }
+
+    function fallbackCopyTextToClipboard(text) {
+        return new Promise((resolve, reject) => {
+            const textArea = document.createElement('textarea');
+            textArea.value = text;
+            textArea.setAttribute('readonly', '');
+            textArea.style.position = 'fixed';
+            textArea.style.top = '0';
+            textArea.style.left = '-9999px';
+            textArea.style.opacity = '0';
+
+            document.body.appendChild(textArea);
+            textArea.focus();
+            textArea.select();
+            textArea.setSelectionRange(0, textArea.value.length);
+
+            try {
+                const copied = document.execCommand('copy');
+                document.body.removeChild(textArea);
+                if (!copied) {
+                    reject(new Error('Clipboard copy command was rejected.'));
+                    return;
+                }
+                resolve();
+            } catch (err) {
+                document.body.removeChild(textArea);
+                reject(err);
+            }
+        });
+    }
+
     /** Wire click handlers on expandable MPL rows */
     function wireExpandableRows(container, env) {
         // Share buttons — copy a deep-link URL for the specific message
         container.querySelectorAll('.mpl-share-btn').forEach(btn => {
-            btn.addEventListener('click', e => {
+            btn.addEventListener('click', async e => {
                 e.stopPropagation();
                 const guid = btn.dataset.guid;
                 const current = Router.parse();
@@ -1033,12 +1142,22 @@ const Components = (() => {
                     section: 'mpls',
                     mplid: guid
                 });
-                navigator.clipboard.writeText(url).then(() => {
+
+                try {
+                    await copyTextToClipboard(url);
                     const orig = btn.textContent;
                     btn.textContent = '✓';
                     btn.classList.add('mpl-share-btn--copied');
                     setTimeout(() => { btn.textContent = orig; btn.classList.remove('mpl-share-btn--copied'); }, 1500);
-                });
+                } catch {
+                    const orig = btn.textContent;
+                    btn.textContent = '!';
+                    btn.title = 'Copy failed';
+                    setTimeout(() => {
+                        btn.textContent = orig;
+                        btn.title = 'Copy link to this message';
+                    }, 1500);
+                }
             });
         });
 
@@ -1381,7 +1500,7 @@ const Components = (() => {
 
     // ── ALL-environments MPLs ─────────────────────
 
-    function renderMPLsAll(container, allEnvsData) {
+    function renderMPLsAll(container, allEnvsData, { filters = {}, additionalFilters = [] } = {}) {
         // Aggregate MPLs from all envs, tagging each with _env
         let allMpls = [];
         Object.entries(allEnvsData).forEach(([env, { data, error }]) => {
@@ -1391,6 +1510,10 @@ const Components = (() => {
             }));
         });
         allMpls.sort((a, b) => cmpDate(b.logStart, a.logStart));
+        const additionalFilterDefs = normalizeMplAdditionalFilterDefs(additionalFilters);
+        const urlMessage = filters.message || filters.mplid || '';
+        const urlMessageType = filters.messagetype || '';
+        const urlAdditionalFilters = filters.additional || {};
 
         const statusOptions = [
             { value: '', label: 'All' },
@@ -1422,26 +1545,19 @@ const Components = (() => {
             <div class="filters-bar" style="margin-top:-8px; padding-top:8px; border-top:1px solid var(--color-border)">
                 <div class="filter-group">
                     <label for="mplFilterGuidAll">MPL ID</label>
-                    <input type="text" id="mplFilterGuidAll" class="search-input-dark" placeholder="Message GUID…" style="width:160px"/>
+                    <input type="text" id="mplFilterGuidAll" class="search-input-dark" placeholder="Message GUID…" style="width:160px" value="${esc(urlMessage)}"/>
                 </div>
                 <div class="filter-group">
                     <label for="mplFilterMessageTypeAll">Message Type</label>
-                    <input type="text" id="mplFilterMessageTypeAll" class="search-input-dark" placeholder="SAP_MessageType…" style="width:140px"/>
+                    <input type="text" id="mplFilterMessageTypeAll" class="search-input-dark" placeholder="SAP_MessageType…" style="width:140px" value="${esc(urlMessageType)}"/>
                 </div>
-                <div class="filter-group">
-                    <label for="mplFilterIdBusinessAll">IdBusiness</label>
-                    <input type="text" id="mplFilterIdBusinessAll" class="search-input-dark" placeholder="IdBusiness…" style="width:120px"/>
-                </div>
-                <div class="filter-group">
-                    <label for="mplFilterIdTechAll">IdTech</label>
-                    <input type="text" id="mplFilterIdTechAll" class="search-input-dark" placeholder="IdTech…" style="width:120px"/>
-                </div>
+                ${renderAdditionalMplFilterInputs(additionalFilterDefs, urlAdditionalFilters, 'All')}
             </div>`;
 
         if (allMpls.length === 0) {
             html += `<div class="empty-state"><span class="empty-state-icon">📭</span><p>No messages found across any environment.</p></div>`;
         } else {
-            html += mplTableExpandableAll(allMpls);
+            html += mplTableExpandableAll(allMpls, additionalFilters);
         }
 
         container.innerHTML = html;
@@ -1451,51 +1567,62 @@ const Components = (() => {
         // Client-side filters
         const filterGuid = container.querySelector('#mplFilterGuidAll');
         const filterMessageType = container.querySelector('#mplFilterMessageTypeAll');
-        const filterIdBusiness = container.querySelector('#mplFilterIdBusinessAll');
-        const filterIdTech = container.querySelector('#mplFilterIdTechAll');
+        const additionalFilterInputs = Object.fromEntries(additionalFilterDefs.map(def => [
+            def.slug,
+            container.querySelector(`#mplFilter${CSS.escape(def.slug)}All`)
+        ]));
         const statusSelect = container.querySelector('#mplStatusAll');
         const envSelect = container.querySelector('#mplEnvFilter');
 
         function applyFilters() {
             const fGuid   = (filterGuid ? filterGuid.value : '').toLowerCase().trim();
             const fMessageType = (filterMessageType ? filterMessageType.value : '').toLowerCase().trim();
-            const fBiz    = (filterIdBusiness ? filterIdBusiness.value : '').toLowerCase().trim();
-            const fTech   = (filterIdTech ? filterIdTech.value : '').toLowerCase().trim();
+            const fAdditional = Object.fromEntries(additionalFilterDefs.map(def => [
+                def.slug,
+                (additionalFilterInputs[def.slug] ? additionalFilterInputs[def.slug].value : '').toLowerCase().trim()
+            ]));
             const fStatus = (statusSelect ? statusSelect.value : '').toUpperCase();
             const fEnv    = (envSelect ? envSelect.value : '');
 
             container.querySelectorAll('.mpl-row').forEach(row => {
                 const guid       = (row.dataset.guid || '').toLowerCase();
                 const messageType = (row.dataset.messagetype || '').toLowerCase();
-                const idBusiness = (row.dataset.idbusiness || '').toLowerCase();
-                const idTech     = (row.dataset.idtech || '').toLowerCase();
                 const status     = (row.dataset.status || '').toUpperCase();
                 const rowEnv     = row.dataset.env || '';
 
                 const matchGuid   = !fGuid   || guid.includes(fGuid);
                 const matchMessageType = !fMessageType || messageType.includes(fMessageType);
-                const matchBiz    = !fBiz    || idBusiness.includes(fBiz);
-                const matchTech   = !fTech   || idTech.includes(fTech);
+                const matchAdditional = additionalFilterDefs.every(def => {
+                    const currentFilter = fAdditional[def.slug];
+                    if (!currentFilter) return true;
+                    const rowValue = (row.getAttribute(`data-filter-${def.slug}`) || '').toLowerCase();
+                    return rowValue.includes(currentFilter);
+                });
                 const matchStatus = !fStatus || status === fStatus;
                 const matchEnv    = !fEnv    || rowEnv === fEnv;
 
-                const show = matchGuid && matchMessageType && matchBiz && matchTech && matchStatus && matchEnv;
+                const show = matchGuid && matchMessageType && matchAdditional && matchStatus && matchEnv;
                 row.style.display = show ? '' : 'none';
                 const detailRow = container.querySelector(`#detail-${CSS.escape(row.dataset.guid)}`);
                 if (detailRow && !show) detailRow.style.display = 'none';
             });
         }
 
-        [filterGuid, filterMessageType, filterIdBusiness, filterIdTech, statusSelect, envSelect].forEach(el => {
+        [filterGuid, filterMessageType, ...Object.values(additionalFilterInputs), statusSelect, envSelect].forEach(el => {
             if (el) el.addEventListener('input', applyFilters);
             if (el) el.addEventListener('change', applyFilters);
         });
+
+        if (urlMessage || urlMessageType || Object.values(urlAdditionalFilters).some(Boolean)) {
+            applyFilters();
+        }
 
         autoExpandSingleMplRow(container);
     }
 
     /** MPL table with expandable rows and an Environment column */
-    function mplTableExpandableAll(mpls) {
+    function mplTableExpandableAll(mpls, additionalFilters = []) {
+        const additionalFilterDefs = normalizeMplAdditionalFilterDefs(additionalFilters);
         let html = `<div class="table-wrapper"><table class="mpl-table">
             <thead><tr>
                 <th></th>
@@ -1511,15 +1638,13 @@ const Components = (() => {
         mpls.forEach(m => {
             const guid = m.messageGuid || '';
             const ch = m.customHeaders || {};
-            const messageType = ch.SAP_MessageType || ch.sap_messagetype || ch.SAPMessageType || ch.sapMessageType || '';
-            const idBusiness = ch.IdBusiness || ch.idBusiness || '';
-            const idTech = ch.IdTech || ch.idTech || '';
+            const messageType = getCustomHeaderValue(ch, 'SAP_MessageType') || getCustomHeaderValue(ch, 'SAPMessageType');
             const envId = m._env || '';
-            const envClass = envId.toLowerCase();
-            html += `<tr class="mpl-row" data-guid="${esc(guid)}" data-iflow="${esc(m._iflow || m.integrationFlowName || '')}" data-status="${esc(m.status || '')}" data-env="${esc(envId)}" data-messagetype="${esc(messageType)}" data-idbusiness="${esc(idBusiness)}" data-idtech="${esc(idTech)}">
+            const additionalFilterAttrs = additionalFilterDefs.map(def => ` data-filter-${esc(def.slug)}="${esc(getCustomHeaderValue(ch, def.name))}"`).join('');
+            html += `<tr class="mpl-row" data-guid="${esc(guid)}" data-iflow="${esc(m._iflow || m.integrationFlowName || '')}" data-status="${esc(m.status || '')}" data-env="${esc(envId)}" data-messagetype="${esc(messageType)}"${additionalFilterAttrs}>
                 <td class="expand-toggle" title="Click to expand">▶</td>
                 <td>${statusBadge(m.status)}</td>
-                <td><span class="env-badge env-col-${esc(envClass)}">${esc(envId)}</span></td>
+                <td><span class="env-badge" style="${environmentStyleAttr(envId, 'color')}">${esc(envId)}</span></td>
                 <td class="flow-name-cell">${esc(m._iflow || m.integrationFlowName || '')}</td>
                 <td>${formatDate(m.logStart)}</td>
                 <td>${formatDate(m.logEnd)}</td>
@@ -1541,7 +1666,7 @@ const Components = (() => {
 
     // ── ALL-environments Overview ─────────────────
 
-    function renderOverviewAll(container, allEnvsData) {
+    function renderOverviewAll(container, allEnvsData, { showHealth = true } = {}) {
         const envIds = Object.keys(allEnvsData);
         const fleet = buildFleetHealth(
             envIds.map(env => ({ id: env, configured: true })),
@@ -1549,15 +1674,15 @@ const Components = (() => {
         );
 
         // Per-environment status cards
-        let html = fleetHealthMarkup(fleet);
+        let html = showHealth ? fleetHealthMarkup(fleet) : '';
         html += '<div class="all-env-grid">';
         envIds.forEach(env => {
             const { data, error } = allEnvsData[env];
-            const envClass = env.toLowerCase();
+            const envHeaderStyle = environmentStyleAttr(env);
 
             if (error) {
                 html += `<div class="all-env-card">
-                    <div class="all-env-card-header env-header-${envClass}">${esc(env)}</div>
+                    <div class="all-env-card-header" style="${envHeaderStyle}">${esc(env)}</div>
                     <div class="all-env-card-body">
                         <span class="all-env-error">${esc(error)}</span>
                     </div>
@@ -1576,7 +1701,7 @@ const Components = (() => {
             const isMainDeployed = ['STARTED', 'DEPLOYED'].includes(mainStatus.toUpperCase());
 
             html += `<div class="all-env-card">
-                <div class="all-env-card-header env-header-${envClass}">${esc(env)}</div>
+                <div class="all-env-card-header" style="${envHeaderStyle}">${esc(env)}</div>
                 <div class="all-env-card-body">
                     <div class="all-env-deploy-status">${mainDeployIcon(isMainDeployed)}</div>
                     <div class="all-env-counts">
@@ -1603,7 +1728,7 @@ const Components = (() => {
             html += '<h3 class="dash-section-title" style="margin-top:28px">Artifact Deployment Comparison</h3>';
             html += '<div class="table-wrapper"><table class="comparison-table"><thead><tr>';
             html += '<th>Artifact</th>';
-            envIds.forEach(env => html += `<th class="env-col-header env-col-${env.toLowerCase()}">${esc(env)}</th>`);
+            envIds.forEach(env => html += `<th class="env-col-header" style="${environmentStyleAttr(env, 'color')}">${esc(env)}</th>`);
             html += '</tr></thead><tbody>';
 
             allFlowNames.forEach(flowName => {
@@ -1670,7 +1795,7 @@ const Components = (() => {
             html += '<div class="iflow-section-content">';
             html += '<div class="table-wrapper"><table class="comparison-table"><thead><tr>';
             html += '<th>Parameter Key</th>';
-            envIds.forEach(env => html += `<th class="env-col-header env-col-${env.toLowerCase()}">${esc(env)}</th>`);
+            envIds.forEach(env => html += `<th class="env-col-header" style="${environmentStyleAttr(env, 'color')}">${esc(env)}</th>`);
             html += '</tr></thead><tbody>';
 
             for (const [paramKey, envValues] of Object.entries(params)) {

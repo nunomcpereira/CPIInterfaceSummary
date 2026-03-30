@@ -24,7 +24,50 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // ── Supported environments ──────────────────────
-const ENVIRONMENTS = ['DEV', 'TEST', 'PREPROD', 'PROD'];
+const DEFAULT_ENVIRONMENTS = ['DEV', 'TEST', 'PREPROD', 'PROD'];
+const DEFAULT_MPL_ADDITIONAL_FILTERS = ['IdTech', 'IdBusiness', 'SAP_Receiver'];
+
+function parseOptionalBoolean(rawValue, defaultValue = true) {
+    if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+        return defaultValue;
+    }
+
+    const normalized = String(rawValue).trim().toLowerCase();
+    if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+    if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+    return defaultValue;
+}
+
+function parseConfiguredList(rawValue) {
+    return String(rawValue || '')
+        .split(',')
+        .map(value => value.trim())
+        .filter(Boolean);
+}
+
+function parseEnvironmentList(rawValue) {
+    const parsed = parseConfiguredList(rawValue)
+        .map(env => env.toUpperCase())
+        .filter(Boolean);
+
+    return parsed.length ? [...new Set(parsed)] : DEFAULT_ENVIRONMENTS;
+}
+
+const ENVIRONMENTS = parseEnvironmentList(process.env.ENVIRONMENTS);
+const MPL_ADDITIONAL_FILTERS = (() => {
+    if (Object.prototype.hasOwnProperty.call(process.env, 'MPL_SEARCH_ADDITIONAL_FILTERS')) {
+        return [...new Set(parseConfiguredList(process.env.MPL_SEARCH_ADDITIONAL_FILTERS))];
+    }
+    const parsed = parseConfiguredList(process.env.MPL_SEARCH_ADDITIONAL_FILTERS);
+    return parsed.length ? [...new Set(parsed)] : DEFAULT_MPL_ADDITIONAL_FILTERS;
+})();
+const UI_CONFIG = {
+    showPackageOverviewHealth: parseOptionalBoolean(process.env.SHOW_PACKAGE_OVERVIEW_HEALTH, true),
+    showPackageEnvironmentOverviewHealth: parseOptionalBoolean(process.env.SHOW_PACKAGE_ENVIRONMENT_OVERVIEW_HEALTH, true),
+    showMplsSection: parseOptionalBoolean(process.env.SHOW_MPLS_SECTION, true),
+    showConfigurationsSection: parseOptionalBoolean(process.env.SHOW_CONFIGURATIONS_SECTION, true),
+    showUrlsSection: parseOptionalBoolean(process.env.SHOW_URLS_SECTION, true)
+};
 
 function validateEnv(req, res, next) {
     const env = (req.params.env || '').toUpperCase();
@@ -40,10 +83,18 @@ function validateEnv(req, res, next) {
 // ═════════════════════════════════════════════════
 let csvRows = [];
 
+function getFirstConfiguredEnv() {
+    return ENVIRONMENTS.find(env =>
+        process.env[`${env}_CPI_HOST`] &&
+        process.env[`${env}_CLIENT_ID`] &&
+        process.env[`${env}_TOKEN_URL`] &&
+        process.env[`${env}_CLIENT_SECRET`]);
+}
+
 async function loadDocsFromUrl() {
     const url = process.env.DOCS_AND_TAGS_URL;
     if (!url) {
-        console.log('  ℹ️  DOCS_AND_TAGS_URL not set — package directory, MID resolution and technical documentation are disabled');
+        console.log('  ℹ️  DOCS_AND_TAGS_URL not set — MID resolution and technical documentation are disabled');
         return;
     }
     try {
@@ -78,7 +129,13 @@ app.get('/api/health', (_req, res) => {
             configured[env] = true;
         }
     }
-    res.json({ status: 'ok', environments: configured, docsEnabled: csvRows.length > 0 });
+    res.json({
+        status: 'ok',
+        environments: configured,
+        docsEnabled: csvRows.length > 0,
+        mplAdditionalFilters: MPL_ADDITIONAL_FILTERS,
+        uiConfig: UI_CONFIG
+    });
 });
 
 // ── Environments list ───────────────────────────
@@ -110,34 +167,66 @@ app.get('/api/environments', (_req, res) => {
 
 // ── List all known packages (from CSV, enriched with CPI descriptions) ──
 app.get('/api/packages', async (_req, res) => {
-    const packages = csvRows.map(r => ({
-        packageName: r.packageName,
-        midReferences: r.midReferences,
-        qDocsLink: r.qDocsLink,
-        jiraReferences: r.jiraReferences,
-        description: ''
-    }));
+    const docsEnabled = csvRows.length > 0;
+    const configuredEnv = getFirstConfiguredEnv();
 
-    // Best-effort: enrich with descriptions from first configured CPI environment
-    const configuredEnv = ENVIRONMENTS.find(e =>
-        process.env[`${e}_CPI_HOST`] && process.env[`${e}_CLIENT_ID`] &&
-        process.env[`${e}_TOKEN_URL`] && process.env[`${e}_CLIENT_SECRET`]);
+    if (docsEnabled) {
+        const packages = csvRows.map(r => ({
+            packageName: r.packageName,
+            midReferences: r.midReferences,
+            qDocsLink: r.qDocsLink,
+            jiraReferences: r.jiraReferences,
+            description: ''
+        }));
 
-    if (configuredEnv) {
+        // Best-effort: enrich with descriptions from first configured CPI environment
         try {
-            const cpiPackages = await cpiApi.listAllPackages(configuredEnv);
-            const descMap = new Map(cpiPackages.map(p => [p.name.toLowerCase(), p]));
-            packages.forEach(pkg => {
-                const entry = descMap.get(pkg.packageName.toLowerCase());
-                if (entry) {
-                    const strippedDesc = (entry.description || '').replace(/<[^>]*>/g, '').trim();
-                    pkg.description = entry.shortText || strippedDesc || '';
-                }
-            });
+            if (configuredEnv) {
+                const cpiPackages = await cpiApi.listAllPackages(configuredEnv);
+                const descMap = new Map(cpiPackages.map(p => [p.name.toLowerCase(), p]));
+                packages.forEach(pkg => {
+                    const entry = descMap.get(pkg.packageName.toLowerCase());
+                    if (entry) {
+                        const strippedDesc = (entry.description || '').replace(/<[^>]*>/g, '').trim();
+                        pkg.description = entry.shortText || strippedDesc || '';
+                    }
+                });
+            }
         } catch { /* ignore – descriptions will just be empty */ }
+
+        packages.sort((left, right) => left.packageName.localeCompare(right.packageName));
+        return res.json({ docsEnabled, packages });
     }
 
-    res.json(packages);
+    if (!configuredEnv) {
+        return res.json({ docsEnabled, packages: [] });
+    }
+
+    try {
+        const cpiPackages = await cpiApi.listAllPackages(configuredEnv);
+        const uniquePackages = new Map();
+        cpiPackages.forEach(pkg => {
+            const packageName = (pkg.name || pkg.id || '').trim();
+            if (!packageName) return;
+            if (uniquePackages.has(packageName.toLowerCase())) return;
+            const strippedDesc = (pkg.description || '').replace(/<[^>]*>/g, '').trim();
+            uniquePackages.set(packageName.toLowerCase(), {
+                packageName,
+                midReferences: '',
+                qDocsLink: '',
+                jiraReferences: '',
+                description: pkg.shortText || strippedDesc || ''
+            });
+        });
+
+        const packages = [...uniquePackages.values()]
+            .sort((left, right) => left.packageName.localeCompare(right.packageName));
+
+        res.json({ docsEnabled, packages });
+    } catch (err) {
+        console.error(`[${configuredEnv}] list packages fallback error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
 });
 
 // ── Resolve MID → Package Name ──────────────────

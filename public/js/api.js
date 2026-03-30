@@ -26,11 +26,14 @@ const Api = (() => {
     }
 
     return {
+        // ── App capabilities ───────────────────
+        getHealth() { return request('/api/health'); },
+
         // ── Environment ─────────────────────────
         getEnvironments() { return request('/api/environments'); },
 
         // ── Package directory (CSV) ─────────────
-        /** List all known packages from CSV */
+        /** List all known packages and whether docs metadata is available */
         getPackageDirectory() { return request('/api/packages'); },
 
         /** Resolve a MID to a package name */

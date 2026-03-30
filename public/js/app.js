@@ -12,8 +12,7 @@
  *   &status=<STATUS>        → server-side status filter
  *   &message=<guid>         → client-side MPL ID filter
  *   &messagetype=<val>      → client-side SAP_MessageType filter
- *   &idtech=<val>           → client-side IdTech filter
- *   &idbusiness=<val>       → client-side IdBusiness filter
+ *   &filter_<name>=<val>    → client-side configured custom-header filters
  *   &mplid=<guid>           → client-side MPL ID filter (alias)
  */
 
@@ -53,13 +52,21 @@ const App = (() => {
         allEnvsData: {},   // { DEV: { data, error }, ... } for ALL mode
         urlInfo: null,
         allEnvUrlInfo: {},
+        docsEnabled: true,
+        mplAdditionalFilters: ['IdTech', 'IdBusiness', 'SAP_Receiver'],
+        uiConfig: {
+            showPackageOverviewHealth: true,
+            showPackageEnvironmentOverviewHealth: true,
+            showMplsSection: true,
+            showConfigurationsSection: true,
+            showUrlsSection: true
+        },
         // Filter state (from URL)
         filters: {
             status: '',
             message: '',
             messagetype: '',
-            idtech: '',
-            idbusiness: '',
+            additional: {},
             mplid: '',
             timerange: ''
         }
@@ -69,6 +76,59 @@ const App = (() => {
     let allEnvsDataPackage = '';
 
     // ── View Management ──────────────────────────
+
+    function applyDocsCapabilities() {
+        searchInput.placeholder = state.docsEnabled ? 'Package ID or MID…' : 'Package ID…';
+    }
+
+    function normalizeAdditionalFilterState(values = {}) {
+        const normalized = {};
+        state.mplAdditionalFilters.forEach(name => {
+            const key = Router.slugifyFilterName(name);
+            normalized[key] = values[key] || '';
+        });
+        return normalized;
+    }
+
+    function getVisibleDashboardSections() {
+        const sections = ['overview'];
+        if (state.uiConfig.showMplsSection) sections.push('mpls');
+        if (state.uiConfig.showConfigurationsSection) sections.push('configurations');
+        if (state.uiConfig.showUrlsSection) sections.push('urls');
+        return sections;
+    }
+
+    function normalizeDashboardSection(section) {
+        return getVisibleDashboardSections().includes(section) ? section : 'overview';
+    }
+
+    function applyDashboardSectionVisibility() {
+        const visibleSections = new Set(getVisibleDashboardSections());
+        dashTabs.querySelectorAll('.tab').forEach(tab => {
+            tab.style.display = visibleSections.has(tab.dataset.section) ? '' : 'none';
+        });
+    }
+
+    async function loadCapabilities() {
+        try {
+            const health = await Api.getHealth();
+            state.docsEnabled = !!health.docsEnabled;
+            if (Array.isArray(health.mplAdditionalFilters)) {
+                state.mplAdditionalFilters = health.mplAdditionalFilters;
+            }
+            if (health.uiConfig && typeof health.uiConfig === 'object') {
+                state.uiConfig = {
+                    ...state.uiConfig,
+                    ...health.uiConfig
+                };
+            }
+        } catch {
+            state.docsEnabled = true;
+        }
+        state.filters.additional = normalizeAdditionalFilterState(state.filters.additional);
+        applyDocsCapabilities();
+        applyDashboardSectionVisibility();
+    }
 
     function showView(name) {
         Object.entries(views).forEach(([key, el]) => {
@@ -139,15 +199,14 @@ const App = (() => {
         }
 
         state.env = route.env;
-        state.section = route.section || 'overview';
+        state.section = normalizeDashboardSection(route.section || 'overview');
 
         // Capture filter params from route
         state.filters = {
             status: route.status || '',
             message: route.message || '',
             messagetype: route.messagetype || '',
-            idtech: route.idtech || '',
-            idbusiness: route.idbusiness || '',
+            additional: normalizeAdditionalFilterState(route.additionalFilters || {}),
             mplid: route.mplid || '',
             timerange: route.timerange || ''
         };
@@ -158,7 +217,7 @@ const App = (() => {
 
     // ── Package Directory (landing) ──────────────
 
-    const PKG_CACHE_KEY = 'cpi_pkg_directory';
+    const PKG_CACHE_KEY = 'cpi_pkg_directory_v2';
     const PKG_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours
 
     async function showPackageList() {
@@ -166,9 +225,12 @@ const App = (() => {
         try {
             const raw = localStorage.getItem(PKG_CACHE_KEY);
             if (raw) {
-                const { data, timestamp } = JSON.parse(raw);
-                if (Date.now() - timestamp < PKG_CACHE_TTL && data.length > 0) {
-                    Components.renderPackageList(pkgListContainer, data, {
+                const { packages, docsEnabled, timestamp } = JSON.parse(raw);
+                if (Date.now() - timestamp < PKG_CACHE_TTL && packages.length > 0) {
+                    state.docsEnabled = !!docsEnabled;
+                    applyDocsCapabilities();
+                    Components.renderPackageList(pkgListContainer, packages, {
+                        docsEnabled: state.docsEnabled,
                         onSelect: (pkg) => Router.navigate({ package: pkg })
                     });
                     showView('packages');
@@ -179,15 +241,23 @@ const App = (() => {
 
         showLoading();
         try {
-            const packages = await Api.getPackageDirectory();
+            const response = await Api.getPackageDirectory();
+            const packages = response.packages || [];
+            state.docsEnabled = !!response.docsEnabled;
+            applyDocsCapabilities();
             if (!packages.length) {
                 showView('welcome');
                 return;
             }
             try {
-                localStorage.setItem(PKG_CACHE_KEY, JSON.stringify({ data: packages, timestamp: Date.now() }));
+                localStorage.setItem(PKG_CACHE_KEY, JSON.stringify({
+                    packages,
+                    docsEnabled: state.docsEnabled,
+                    timestamp: Date.now()
+                }));
             } catch { /* ignore storage quota errors */ }
             Components.renderPackageList(pkgListContainer, packages, {
+                docsEnabled: state.docsEnabled,
                 onSelect: (pkg) => Router.navigate({ package: pkg })
             });
             showView('packages');
@@ -228,7 +298,13 @@ const App = (() => {
                 envMidBadge.style.display = mids ? '' : 'none';
             }
 
-            Components.renderEnvironmentHealthDashboard(envHealthDashboard, envs, envHealthData);
+            if (state.uiConfig.showPackageOverviewHealth) {
+                envHealthDashboard.style.display = '';
+                Components.renderEnvironmentHealthDashboard(envHealthDashboard, envs, envHealthData);
+            } else {
+                envHealthDashboard.innerHTML = '';
+                envHealthDashboard.style.display = 'none';
+            }
             Components.renderEnvironmentTiles(envTiles, envs, pkg, envHealthData, getRouteReference());
             showView('environments');
         } catch (err) {
@@ -294,17 +370,16 @@ const App = (() => {
     // ── Dashboard ────────────────────────────────
 
     async function showDashboard(pkg, env, section) {
-        // Restore MPLs tab visibility (may have been hidden in ALL mode)
-        const mplsTab = dashTabs.querySelector('[data-section="mpls"]');
-        if (mplsTab) mplsTab.style.display = '';
+        applyDashboardSectionVisibility();
+        const activeSection = normalizeDashboardSection(section || 'overview');
 
         if (env === 'ALL') {
-            await showAllDashboard(pkg, section);
+            await showAllDashboard(pkg, activeSection);
             return;
         }
 
         showLoading();
-        activateTab(section);
+        activateTab(activeSection);
 
         try {
             // Resolve the human-readable package name to the CPI technical Id
@@ -329,7 +404,7 @@ const App = (() => {
             // Use the technical packageId for CPI API calls
             state.iflows = await Api.getPackageSummary(env, state.packageId, apiOpts);
             state.urlInfo = null;
-            await renderSection(section);
+            await renderSection(activeSection);
             showView('dashboard');
         } catch (err) {
             showError(`Failed to load data from ${env}: ${err.message}`);
@@ -340,7 +415,8 @@ const App = (() => {
 
     async function showAllDashboard(pkg, section) {
         showLoading();
-        activateTab(section);
+        const activeSection = normalizeDashboardSection(section || 'overview');
+        activateTab(activeSection);
 
         try {
             // Re-use cached data if same package
@@ -365,7 +441,7 @@ const App = (() => {
 
             dashTitle.textContent = `${pkg} — ALL Environments`;
             loadDashMeta(pkg, null, null);
-            await renderAllSection(section);
+            await renderAllSection(activeSection);
             showView('dashboard');
         } catch (err) {
             showError(`Failed to load all environments: ${err.message}`);
@@ -383,11 +459,16 @@ const App = (() => {
                 Components.renderConfigurationsAll(dashContent, state.allEnvsData);
                 break;
             case 'mpls':
-                Components.renderMPLsAll(dashContent, state.allEnvsData);
+                Components.renderMPLsAll(dashContent, state.allEnvsData, {
+                    filters: state.filters,
+                    additionalFilters: state.mplAdditionalFilters
+                });
                 break;
             case 'overview':
             default:
-                Components.renderOverviewAll(dashContent, state.allEnvsData);
+                Components.renderOverviewAll(dashContent, state.allEnvsData, {
+                    showHealth: state.uiConfig.showPackageOverviewHealth
+                });
                 break;
         }
     }
@@ -403,7 +484,8 @@ const App = (() => {
                 Components.renderMPLs(dashContent, state.iflows, {
                     onRefresh: (filters) => reloadWithFilters(filters),
                     env: state.env,
-                    filters: state.filters
+                    filters: state.filters,
+                    additionalFilters: state.mplAdditionalFilters
                 });
                 break;
             case 'configurations':
@@ -411,7 +493,10 @@ const App = (() => {
                 break;
             case 'overview':
             default:
-                Components.renderOverview(dashContent, state.iflows);
+                Components.renderOverview(dashContent, state.iflows, {
+                    showHealth: state.uiConfig.showPackageEnvironmentOverviewHealth,
+                    showMplsSection: state.uiConfig.showMplsSection
+                });
                 break;
         }
     }
@@ -488,10 +573,9 @@ const App = (() => {
             status: state.filters.status,
             message: state.filters.message,
             messagetype: state.filters.messagetype,
-            idtech: state.filters.idtech,
-            idbusiness: state.filters.idbusiness,
             mplid: state.filters.mplid,
-            timerange: state.filters.timerange
+            timerange: state.filters.timerange,
+            additionalFilters: state.filters.additional
         });
 
         dashContent.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:12px">Refreshing…</p></div>';
@@ -501,7 +585,8 @@ const App = (() => {
             Components.renderMPLs(dashContent, state.iflows, {
                 onRefresh: (f) => reloadWithFilters(f),
                 env: state.env,
-                filters: state.filters
+                filters: state.filters,
+                additionalFilters: state.mplAdditionalFilters
             });
         } catch (err) {
             dashContent.innerHTML = `<div class="empty-state"><span class="empty-state-icon">⚠️</span><p>${Components.escapeHtml(err.message)}</p></div>`;
@@ -520,6 +605,7 @@ const App = (() => {
         dashTabs.addEventListener('click', (e) => {
             const tab = e.target.closest('.tab');
             if (!tab) return;
+            if (tab.style.display === 'none') return;
             const section = tab.dataset.section;
             state.section = section;
             activateTab(section);
@@ -532,10 +618,9 @@ const App = (() => {
                     status: currentRoute.status || '',
                     message: currentRoute.message || '',
                     messagetype: currentRoute.messagetype || '',
-                    idtech: currentRoute.idtech || '',
-                    idbusiness: currentRoute.idbusiness || '',
                     mplid: currentRoute.mplid || '',
-                    timerange: currentRoute.timerange || ''
+                    timerange: currentRoute.timerange || '',
+                    additionalFilters: currentRoute.additionalFilters || {}
                 });
             }
             Router.navigate(navParams);
@@ -563,7 +648,8 @@ const App = (() => {
 
     // ── Initialize ───────────────────────────────
 
-    function init() {
+    async function init() {
+        await loadCapabilities();
         initSearch();
         initTabs();
 

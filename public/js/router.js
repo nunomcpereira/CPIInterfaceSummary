@@ -12,8 +12,7 @@
  *   &status=<STATUS>        → server-side status filter
  *   &message=<guid>         → client-side MPL ID filter
  *   &messagetype=<val>      → client-side SAP_MessageType filter
- *   &idtech=<val>           → client-side IdTech filter
- *   &idbusiness=<val>       → client-side IdBusiness filter
+ *   &filter_<name>=<val>    → client-side configured custom-header filters
  *   &mplid=<guid>           → client-side MPL ID filter (alias)
  *   &timerange=<val>        → client-side + server-side time range filter (5m|1h|1w|1M)
  *
@@ -22,10 +21,28 @@
 
 const Router = (() => {
     const listeners = [];
+    const MPL_FILTER_PARAM_PREFIX = 'filter_';
+
+    function slugifyFilterName(name) {
+        return String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+    }
 
     /** Parse current URL search params into a route object */
     function parse() {
         const params = new URLSearchParams(window.location.search);
+        const additionalFilters = {};
+        params.forEach((value, key) => {
+            if (key.startsWith(MPL_FILTER_PARAM_PREFIX) && value) {
+                additionalFilters[key.slice(MPL_FILTER_PARAM_PREFIX.length)] = value;
+            }
+        });
+        if (!additionalFilters.idtech && params.get('idtech')) {
+            additionalFilters.idtech = params.get('idtech');
+        }
+        if (!additionalFilters.idbusiness && params.get('idbusiness')) {
+            additionalFilters.idbusiness = params.get('idbusiness');
+        }
+
         return {
             package: params.get('package') || '',
             mid: params.get('mid') || '',
@@ -35,15 +52,14 @@ const Router = (() => {
             status: (params.get('status') || '').toUpperCase(),
             message: params.get('message') || '',
             messagetype: params.get('messagetype') || '',
-            idtech: params.get('idtech') || '',
-            idbusiness: params.get('idbusiness') || '',
             mplid: params.get('mplid') || '',
-            timerange: params.get('timerange') || ''
+            timerange: params.get('timerange') || '',
+            additionalFilters
         };
     }
 
     /** Build a URL string from route parts */
-    function buildUrl({ package: pkg, mid, env, section, status, message, messagetype, idtech, idbusiness, mplid, timerange } = {}) {
+    function buildUrl({ package: pkg, mid, env, section, status, message, messagetype, mplid, timerange, additionalFilters = {} } = {}) {
         const params = new URLSearchParams();
         if (mid) params.set('mid', mid);
         else if (pkg) params.set('package', pkg);
@@ -52,30 +68,36 @@ const Router = (() => {
         if (status) params.set('status', status);
         if (message) params.set('message', message);
         if (messagetype) params.set('messagetype', messagetype);
-        if (idtech) params.set('idtech', idtech);
-        if (idbusiness) params.set('idbusiness', idbusiness);
         if (mplid) params.set('mplid', mplid);
         if (timerange) params.set('timerange', timerange);
+        Object.entries(additionalFilters).forEach(([name, value]) => {
+            if (value) params.set(`${MPL_FILTER_PARAM_PREFIX}${slugifyFilterName(name)}`, value);
+        });
         const qs = params.toString();
         return qs ? `?${qs}` : window.location.pathname;
     }
 
     /** Navigate programmatically (without triggering route change) */
-    function navigate({ package: pkg, mid, env, section, status, message, messagetype, idtech, idbusiness, mplid, timerange } = {}) {
-        const url = buildUrl({ package: pkg, mid, env, section, status, message, messagetype, idtech, idbusiness, mplid, timerange });
+    function navigate({ package: pkg, mid, env, section, status, message, messagetype, mplid, timerange, additionalFilters } = {}) {
+        const url = buildUrl({ package: pkg, mid, env, section, status, message, messagetype, mplid, timerange, additionalFilters });
         window.history.pushState({}, '', url);
         emit();
     }
 
     /** Update only the URL (no route-change emit) – for filter syncing */
-    function replaceFilters({ status, message, messagetype, idtech, idbusiness, mplid, timerange } = {}) {
+    function replaceFilters({ status, message, messagetype, mplid, timerange, additionalFilters } = {}) {
         const current = parse();
         const url = buildUrl({
             package: current.package,
             mid: current.mid,
             env: current.env,
             section: current.section,
-            status, message, messagetype, idtech, idbusiness, mplid, timerange
+            status,
+            message,
+            messagetype,
+            mplid,
+            timerange,
+            additionalFilters: additionalFilters || current.additionalFilters
         });
         window.history.replaceState({}, '', url);
     }
@@ -94,5 +116,5 @@ const Router = (() => {
     // Listen for back/forward navigation
     window.addEventListener('popstate', () => emit());
 
-    return { parse, buildUrl, navigate, replaceFilters, onRouteChange, emit };
+    return { parse, buildUrl, navigate, replaceFilters, onRouteChange, emit, slugifyFilterName };
 })();

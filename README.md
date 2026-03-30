@@ -1,12 +1,12 @@
 # CPI Interface Summary
 
-A web dashboard for monitoring SAP Cloud Integration (CPI) interfaces across multiple environments (DEV, TEST, PREPROD, PROD).
+A web dashboard for monitoring SAP Cloud Integration (CPI) interfaces across multiple environments.
 
 ![Architecture](docs/architecture.png)
 
 ## Features
 
-- **Environment Overview** – Select from DEV, TEST, PREPROD, PROD tiles
+- **Environment Overview** – Select from the environments declared in `ENVIRONMENTS`
 - **Message Processing Logs (MPLs)** – View latest messages with status, timestamps, sender/receiver, filterable by status
 - **External Parameters** – View runtime configurations (externalized parameters) of deployed iFlows
 - **Variables** – Inspect runtime variables of deployed artifacts
@@ -49,6 +49,16 @@ cp .env.example .env
 
 Edit `.env` with your real values. Each environment needs:
 
+```bash
+ENVIRONMENTS=DEV,TEST,PREPROD,PROD
+MPL_SEARCH_ADDITIONAL_FILTERS=IdTech,IdBusiness,SAP_Receiver
+SHOW_PACKAGE_OVERVIEW_HEALTH=
+SHOW_PACKAGE_ENVIRONMENT_OVERVIEW_HEALTH=
+SHOW_MPLS_SECTION=
+SHOW_CONFIGURATIONS_SECTION=
+SHOW_URLS_SECTION=
+```
+
 | Variable | Description |
 |----------|-------------|
 | `<ENV>_CPI_HOST` | CPI runtime URL, e.g. `https://xxxxxx.it-cpi018.cfapps.eu10.hana.ondemand.com` |
@@ -56,7 +66,16 @@ Edit `.env` with your real values. Each environment needs:
 | `<ENV>_CLIENT_ID` | OAuth client ID from the service key |
 | `<ENV>_CLIENT_SECRET` | OAuth client secret from the service key |
 
-Where `<ENV>` is one of: `DEV`, `TEST`, `PREPROD`, `PROD`.
+`ENVIRONMENTS` defines both the environment tiles shown in the UI and the prefixes used for the matching CPI settings.
+For example, if `ENVIRONMENTS=DEV,QA`, the app will look for `DEV_CPI_HOST`, `DEV_TOKEN_URL`, `QA_CPI_HOST`, `QA_TOKEN_URL`, and so on.
+
+`MPL_SEARCH_ADDITIONAL_FILTERS` defines which extra custom-header filters appear in the MPL search UI.
+For example, `MPL_SEARCH_ADDITIONAL_FILTERS=IdTech,IdBusiness,SAP_Receiver` adds those three inputs next to the fixed MPL ID and Message Type filters.
+
+`SHOW_PACKAGE_OVERVIEW_HEALTH` and `SHOW_PACKAGE_ENVIRONMENT_OVERVIEW_HEALTH` control whether the package health widget is shown on the package overview and package+environment overview pages.
+
+`SHOW_MPLS_SECTION`, `SHOW_CONFIGURATIONS_SECTION`, and `SHOW_URLS_SECTION` control whether the Messages, External Parameters, and Configured URLs sections are available in the dashboard.
+Leave these values blank to keep the default visible behavior, or set them to `false` to hide the corresponding UI.
 
 #### How to get credentials
 
