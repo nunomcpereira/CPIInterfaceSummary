@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CPI Interface Summary</title>
+    <link rel="stylesheet" href="css/styles.css" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" />
+</head>
+<body>
+    <!-- ── Top Navigation Bar ─────────────────── -->
+    <header class="topbar">
+        <div class="topbar-left">
+            <svg class="topbar-logo" viewBox="0 0 24 24" width="28" height="28">
+                <path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>
+            </svg>
+            <h1 class="topbar-title"><a href="/" id="titleLink" style="color:inherit;text-decoration:none;">CPI Interface Summary</a></h1>
+        </div>
+        <div class="topbar-center" id="breadcrumb"></div>
+        <div class="topbar-right">
+            <input type="text" id="packageSearch" class="search-input" placeholder="Package ID or MID…" />
+            <button id="btnSearch" class="btn btn-primary btn-sm">Load</button>
+        </div>
+    </header>
+
+    <!-- ── Main Content ───────────────────────── -->
+    <main id="app" class="app-container">
+        <!-- Dynamic content injected here -->
+        <div id="view-loading" class="view view-center" style="display:none;">
+            <div class="spinner"></div>
+            <p>Loading…</p>
+        </div>
+
+        <div id="view-packages" class="view" style="display:none;">
+            <h2 class="section-title">Interface Directory</h2>
+            <p class="section-subtitle">All CPI integration packages from the master list. Click to open.</p>
+            <div id="pkgListContainer"></div>
+        </div>
+
+        <div id="view-welcome" class="view view-center" style="display:none;">
+            <div class="welcome-card">
+                <svg viewBox="0 0 24 24" width="64" height="64" class="welcome-icon">
+                    <path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>
+                </svg>
+                <h2>SAP CPI Interface Summary</h2>
+                <p>Enter a Package ID or MID above, or pass it as a URL parameter:</p>
+                <code class="url-example">?package=MyInterfacePackage</code>
+                <code class="url-example">?mid=MID-965</code>
+                <code class="url-example">?package=MyInterfacePackage&amp;env=PROD&amp;section=mpls</code>
+                <p style="margin-top:16px;font-size:0.82rem;color:var(--color-text-secondary)">
+                    The package contains all related iFlows (MAIN, publish, subscribe).<br>
+                    You'll see a consolidated view — no need to look up individual flows.
+                </p>
+            </div>
+        </div>
+
+        <div id="view-environments" class="view" style="display:none;">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between">
+                <div>
+                    <h2 class="section-title">Select Environment</h2>
+                    <p class="section-subtitle" id="envSubtitle"></p>
+                </div>
+                <span id="envMidBadge" class="package-mid" style="display:none;margin-top:6px"></span>
+            </div>
+            <div id="envHealthDashboard"></div>
+            <div class="env-tiles" id="envTiles"></div>
+        </div>
+
+        <div id="view-dashboard" class="view" style="display:none;">
+            <div class="dashboard-header">
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                    <h2 class="section-title" id="dashTitle"></h2>
+                    <span id="dashMidBadge" class="package-mid" style="display:none"></span>
+                </div>
+                <div id="dashMeta" style="display:none"></div>
+                <div class="dashboard-tabs" id="dashTabs">
+                    <button class="tab active" data-section="overview">Overview</button>
+                    <button class="tab" data-section="mpls">Messages (MPLs)</button>
+                    <button class="tab" data-section="configurations">External Parameters</button>
+                    <button class="tab" data-section="urls">Configured URLs</button>
+                </div>
+            </div>
+            <div id="dashContent" class="dashboard-content"></div>
+        </div>
+
+        <div id="view-error" class="view view-center" style="display:none;">
+            <div class="error-card">
+                <span class="error-icon">⚠️</span>
+                <h2>Error</h2>
+                <p id="errorMessage"></p>
+                <button class="btn btn-primary" onclick="Router.navigate({})">Go Home</button>
+            </div>
+        </div>
+    </main>
+
+    <!-- ── Scripts ────────────────────────────── -->
+    <script src="js/api.js"></script>
+    <script src="js/router.js"></script>
+    <script src="js/components.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

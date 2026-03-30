@@ -1,0 +1,360 @@
+/**
+ * SAP CPI Interface Summary – Express Server
+ *
+ * Backend proxy: credentials never reach the browser.
+ * Loads docsAndTags.csv for MID→Package resolution.
+ * Integrates local LLM for failure insights and S4 address extraction.
+ */
+
+require('dotenv').config();
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const cors = require('cors');
+const cpiApi = require('./cpiApi');
+const llmService = require('./llmService');
+const insightCache = require('./insightCache');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(cors());
+app.use(express.json());
+
+// ── Serve frontend ──────────────────────────────
+app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// ── Supported environments ──────────────────────
+const ENVIRONMENTS = ['DEV', 'TEST', 'PREPROD', 'PROD'];
+
+function validateEnv(req, res, next) {
+    const env = (req.params.env || '').toUpperCase();
+    if (!ENVIRONMENTS.includes(env)) {
+        return res.status(400).json({ error: `Invalid environment: ${env}. Must be one of ${ENVIRONMENTS.join(', ')}` });
+    }
+    req.env = env;
+    next();
+}
+
+// ═════════════════════════════════════════════════
+// CSV: docsAndTags.csv for MID ↔ Package mapping
+// ═════════════════════════════════════════════════
+let csvRows = [];
+
+function loadCsv() {
+    try {
+        const csvPath = path.join(__dirname, '..', 'docsAndTags.csv');
+        const raw = fs.readFileSync(csvPath, 'utf-8');
+        const lines = raw.split(/\r?\n/).filter(l => l.trim());
+        if (lines.length < 2) return;
+        // Header: "Package Name";"Globe ID";"Globe Ref";"QDocs Link";"MID references";"JIRA references"
+        csvRows = lines.slice(1).map(line => {
+            const cols = line.split(';').map(c => c.replace(/^"|"$/g, '').trim());
+            return {
+                packageName: cols[0] || '',
+                globeId: cols[1] || '',
+                globeRef: cols[2] || '',
+                qDocsLink: cols[3] || '',
+                midReferences: cols[4] || '',
+                jiraReferences: cols[5] || ''
+            };
+        });
+        console.log(`  📄  Loaded ${csvRows.length} rows from docsAndTags.csv`);
+    } catch (err) {
+        console.warn('  ⚠️  Could not load docsAndTags.csv:', err.message);
+    }
+}
+
+loadCsv();
+
+// ── Health check ────────────────────────────────
+app.get('/api/health', (_req, res) => {
+    const configured = {};
+    for (const env of ENVIRONMENTS) {
+        configured[env] = !!process.env[`${env}_CPI_HOST`] && !!process.env[`${env}_CLIENT_ID`];
+    }
+    res.json({ status: 'ok', environments: configured, csvRows: csvRows.length });
+});
+
+// ── Environments list ───────────────────────────
+app.get('/api/environments', (_req, res) => {
+    const envs = ENVIRONMENTS.map(env => ({
+        id: env,
+        name: env,
+        configured: !!process.env[`${env}_CPI_HOST`] && !!process.env[`${env}_CLIENT_ID`],
+        host: process.env[`${env}_CPI_HOST`] || null
+    }));
+    // ALL is a special aggregation pseudo-environment shown after the real ones
+    envs.push({
+        id: 'ALL',
+        name: 'ALL Environments',
+        configured: envs.some(e => e.configured),
+        host: null,
+        isAggregate: true
+    });
+    res.json(envs);
+});
+
+// ═════════════════════════════════════════════════
+// Package directory (from CSV)
+// ═════════════════════════════════════════════════
+
+// ── List all known packages (from CSV, enriched with CPI descriptions) ──
+app.get('/api/packages', async (_req, res) => {
+    const packages = csvRows.map(r => ({
+        packageName: r.packageName,
+        midReferences: r.midReferences,
+        qDocsLink: r.qDocsLink,
+        jiraReferences: r.jiraReferences,
+        description: ''
+    }));
+
+    // Best-effort: enrich with descriptions from first configured CPI environment
+    const configuredEnv = ENVIRONMENTS.find(e =>
+        process.env[`${e}_CPI_HOST`] && process.env[`${e}_CLIENT_ID`] &&
+        process.env[`${e}_TOKEN_URL`] && process.env[`${e}_CLIENT_SECRET`]);
+
+    if (configuredEnv) {
+        try {
+            const cpiPackages = await cpiApi.listAllPackages(configuredEnv);
+            const descMap = new Map(cpiPackages.map(p => [p.name.toLowerCase(), p]));
+            packages.forEach(pkg => {
+                const entry = descMap.get(pkg.packageName.toLowerCase());
+                if (entry) {
+                    const strippedDesc = (entry.description || '').replace(/<[^>]*>/g, '').trim();
+                    pkg.description = entry.shortText || strippedDesc || '';
+                }
+            });
+        } catch { /* ignore – descriptions will just be empty */ }
+    }
+
+    res.json(packages);
+});
+
+// ── Resolve MID → Package Name ──────────────────
+app.get('/api/resolve-mid/:mid', (req, res) => {
+    const mid = req.params.mid.toUpperCase().trim();
+    const matches = csvRows.filter(r => {
+        const mids = r.midReferences.toUpperCase().split(',').map(m => m.trim());
+        return mids.includes(mid);
+    });
+    const match = matches.length > 1
+        ? (matches.find(r => !/common/i.test(r.packageName)) ?? matches[0])
+        : matches[0];
+    if (match) {
+        res.json({ found: true, packageName: match.packageName, row: match });
+    } else {
+        res.json({ found: false, packageName: null });
+    }
+});
+
+// ── Package CSV metadata (docs link, MID, JIRA) ──
+app.get('/api/package-meta/:packageName', (req, res) => {
+    const name = req.params.packageName.toLowerCase().trim();
+    const match = csvRows.find(r => r.packageName.toLowerCase() === name);
+    if (match) {
+        res.json({ found: true, qDocsLink: match.qDocsLink, midReferences: match.midReferences, jiraReferences: match.jiraReferences });
+    } else {
+        res.json({ found: false, qDocsLink: '', midReferences: '', jiraReferences: '' });
+    }
+});
+
+// ═════════════════════════════════════════════════
+// Package-level endpoints (primary flow)
+// ═════════════════════════════════════════════════
+
+// ── Resolve package name → technical id ─────────
+// The frontend calls this once when entering a dashboard to get the
+// CPI technical Id for a human-readable package name.
+app.get('/api/:env/resolve-package/:nameOrId', validateEnv, async (req, res) => {
+    try {
+        const result = await cpiApi.resolvePackageId(req.env, req.params.nameOrId);
+        res.json(result);
+    } catch (err) {
+        console.error(`[${req.env}] resolve-package error:`, err.message);
+        res.status(404).json({ error: err.message });
+    }
+});
+
+// ── List all packages from a CPI environment ────
+app.get('/api/:env/packages', validateEnv, async (req, res) => {
+    try {
+        const data = await cpiApi.listAllPackages(req.env);
+        res.json(data);
+    } catch (err) {
+        console.error(`[${req.env}] list packages error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
+// ── Package metadata ────────────────────────────
+app.get('/api/:env/package/:packageId', validateEnv, async (req, res) => {
+    try {
+        const data = await cpiApi.getPackage(req.env, req.params.packageId);
+        res.json(data);
+    } catch (err) {
+        console.error(`[${req.env}] package error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
+// ── List iFlows inside a package ────────────────
+app.get('/api/:env/package/:packageId/iflows', validateEnv, async (req, res) => {
+    try {
+        const data = await cpiApi.getPackageIflows(req.env, req.params.packageId);
+        res.json(data);
+    } catch (err) {
+        console.error(`[${req.env}] package iflows error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
+// ── Full consolidated summary ───────────────────
+app.get('/api/:env/package/:packageId/summary', validateEnv, async (req, res) => {
+    try {
+        const top = parseInt(req.query.top) || 20;
+        const status = req.query.status || null;
+        const dateFrom = req.query.dateFrom || null;
+        const data = await cpiApi.getPackageSummary(req.env, req.params.packageId, { mplTop: top, mplStatus: status, mplDateFrom: dateFrom });
+        // Persist all MPLs from every iFlow in the summary
+        for (const iflow of data) {
+            if (iflow.mpls && iflow.mpls.length) {
+                insightCache.saveMpls(req.env, iflow.mpls);
+            }
+        }
+        res.json(data);
+    } catch (err) {
+        console.error(`[${req.env}] package summary error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
+// ═════════════════════════════════════════════════
+// MPL detail endpoints
+// ═════════════════════════════════════════════════
+
+// ── Full MPL detail (error + headers + run steps) ─
+app.get('/api/:env/mpl-detail/:messageGuid', validateEnv, async (req, res) => {
+    try {
+        const data = await cpiApi.getMessageDetail(req.env, req.params.messageGuid);
+        // Persist error message and try to link existing cached insight
+        const errMsg = data.errorInfo && data.errorInfo.message;
+        const iflowName = req.query.iflow || '';
+        insightCache.updateMplDetail(req.params.messageGuid, iflowName, errMsg || null);
+        res.json(data);
+    } catch (err) {
+        console.error(`[${req.env}] mpl detail error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
+// ═════════════════════════════════════════════════
+// LLM endpoints
+// ═════════════════════════════════════════════════
+
+// ── AI insight for a failed MPL (with cache) ────
+app.post('/api/llm/mpl-insight', async (req, res) => {
+    try {
+        const { errorMessage, iflowName, status, messageGuid } = req.body;
+        if (!errorMessage) {
+            return res.status(400).json({ error: 'errorMessage is required' });
+        }
+
+        // 1. Check cache first
+        const cached = insightCache.get(errorMessage, iflowName);
+        if (cached) {
+            if (messageGuid) insightCache.saveMplInsight(messageGuid, cached.insight);
+            return res.json({ insight: cached.insight, cached: true });
+        }
+
+        // 2. Call LLM
+        const insight = await llmService.getMplFailureInsight(errorMessage, { iflowName, status });
+
+        // 3. Store in insight cache and on the MPL record
+        insightCache.set(errorMessage, iflowName, insight, process.env.LLM_MODEL || 'local-model');
+        if (messageGuid) insightCache.saveMplInsight(messageGuid, insight);
+
+        res.json({ insight, cached: false });
+    } catch (err) {
+        console.error('[LLM] mpl-insight error:', err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
+// ── Cache stats (debug) ─────────────────────────
+app.get('/api/cache/stats', (_req, res) => {
+    res.json(insightCache.stats());
+});
+
+// ── Extract URLs & sap-client from parameters (deterministic, no LLM) ──
+app.post('/api/extract-urls', (req, res) => {
+    try {
+        const { parameters } = req.body;
+        if (!parameters || !parameters.length) {
+            return res.json({ urls: [], sapClient: '' });
+        }
+        const result = llmService.extractURLsAndClient(parameters);
+        res.json(result);
+    } catch (err) {
+        console.error('extract-urls error:', err.message);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ═════════════════════════════════════════════════
+// Individual artifact endpoints (still available)
+// ═════════════════════════════════════════════════
+
+app.get('/api/:env/iflow/:iflowId', validateEnv, async (req, res) => {
+    try {
+        const data = await cpiApi.getIntegrationFlowById(req.env, req.params.iflowId);
+        res.json(data);
+    } catch (err) {
+        console.error(`[${req.env}] iflow error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
+app.get('/api/:env/runtime/:artifactId', validateEnv, async (req, res) => {
+    try {
+        const data = await cpiApi.getRuntimeArtifact(req.env, req.params.artifactId);
+        res.json(data);
+    } catch (err) {
+        console.error(`[${req.env}] runtime error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
+app.get('/api/:env/configurations/:artifactId', validateEnv, async (req, res) => {
+    try {
+        const data = await cpiApi.getConfigurations(req.env, req.params.artifactId);
+        res.json(data);
+    } catch (err) {
+        console.error(`[${req.env}] configurations error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
+app.get('/api/:env/mpls/:iflowId', validateEnv, async (req, res) => {
+    try {
+        const top = parseInt(req.query.top) || 20;
+        const status = req.query.status || null;
+        const dateFrom = req.query.dateFrom || null;
+        const dateTo = req.query.dateTo || null;
+        const data = await cpiApi.getMessageProcessingLogs(req.env, req.params.iflowId, { top, status, dateFrom, dateTo });
+        insightCache.saveMpls(req.env, data);
+        res.json(data);
+    } catch (err) {
+        console.error(`[${req.env}] mpls error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
+// ── Fallback: SPA routing ───────────────────────
+app.get('*', (_req, res) => {
+    res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+});
+
+app.listen(PORT, () => {
+    console.log(`\n  🚀  CPI Interface Summary running at  http://localhost:${PORT}\n`);
+});

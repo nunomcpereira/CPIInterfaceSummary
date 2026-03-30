@@ -1,0 +1,376 @@
+/**
+ * SAP CPI API Client
+ *
+ * Handles OAuth2 client-credentials flow and calls the SAP CPI OData APIs:
+ *   – Integration Content API  (design-time / configurations / packages)
+ *   – Message Processing Log API (runtime monitoring)
+ *
+ * The primary entry point is a **package** (interface), which contains
+ * one or more integration flows (MAIN, publish, subscribe, etc.).
+ */
+
+const axios = require('axios');
+
+// ── Token cache per environment ─────────────────
+const tokenCache = {};  // { ENV: { token, expiresAt } }
+
+/**
+ * Return environment config from process.env
+ */
+function envConfig(env) {
+    const host = process.env[`${env}_CPI_HOST`];
+    const tokenUrl = process.env[`${env}_TOKEN_URL`];
+    const clientId = process.env[`${env}_CLIENT_ID`];
+    const clientSecret = process.env[`${env}_CLIENT_SECRET`];
+
+    if (!host || !tokenUrl || !clientId || !clientSecret) {
+        throw new Error(`Environment ${env} is not fully configured. Check .env file.`);
+    }
+    return { host, tokenUrl, clientId, clientSecret };
+}
+
+/**
+ * Obtain an OAuth2 access token (client credentials).
+ * Caches tokens until 60 s before expiry.
+ */
+async function getToken(env) {
+    const cached = tokenCache[env];
+    if (cached && cached.expiresAt > Date.now()) {
+        return cached.token;
+    }
+
+    const { tokenUrl, clientId, clientSecret } = envConfig(env);
+
+    const res = await axios.post(tokenUrl, 'grant_type=client_credentials', {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        auth: { username: clientId, password: clientSecret }
+    });
+
+    const token = res.data.access_token;
+    const expiresIn = (res.data.expires_in || 3600) * 1000;
+    tokenCache[env] = { token, expiresAt: Date.now() + expiresIn - 60000 };
+    return token;
+}
+
+/**
+ * Authenticated GET against a CPI tenant.
+ */
+async function cpiGet(env, path, params = {}) {
+    const { host } = envConfig(env);
+    const token = await getToken(env);
+    const url = `${host}${path}`;
+
+    const res = await axios.get(url, {
+        params,
+        headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json'
+        }
+    });
+    return res.data;
+}
+
+// ═══════════════════════════════════════════════════
+// Package-level API methods
+// ═══════════════════════════════════════════════════
+
+/**
+ * Get package metadata.
+ */
+async function getPackage(env, packageId) {
+    const data = await cpiGet(env, `/api/v1/IntegrationPackages('${encodeURIComponent(packageId)}')`);
+    return data.d || data;
+}
+
+/**
+ * Get all integration flows (artifacts) inside a package.
+ * Returns an array of design-time artifact metadata.
+ */
+async function getPackageIflows(env, packageId) {
+    const data = await cpiGet(env, `/api/v1/IntegrationPackages('${encodeURIComponent(packageId)}')/IntegrationDesigntimeArtifacts`);
+    const results = (data.d && data.d.results) || data.results || [];
+    return results.map(a => ({
+        id: a.Id,
+        name: a.Name,
+        description: a.Description || '',
+        version: a.Version,
+        packageId: a.PackageId
+    }));
+}
+
+/**
+ * Consolidated summary: for each iFlow in a package, fetch runtime +
+ * configurations + MPLs in parallel, then return a single object.
+ */
+async function getPackageSummary(env, packageId, { mplTop = 20, mplStatus = null, mplDateFrom = null } = {}) {
+    // 1. Get all iFlows in the package
+    const iflows = await getPackageIflows(env, packageId);
+
+    // 2. For each iFlow, fetch runtime, configs and MPLs in parallel
+    const enriched = await Promise.all(iflows.map(async (iflow) => {
+        const [runtime, configurations, mpls] = await Promise.allSettled([
+            getRuntimeArtifact(env, iflow.id),
+            getConfigurations(env, iflow.id),
+            getMessageProcessingLogs(env, iflow.id, { top: mplTop, status: mplStatus, dateFrom: mplDateFrom })
+        ]);
+        return {
+            ...iflow,
+            runtime: runtime.status === 'fulfilled' ? runtime.value : null,
+            runtimeError: runtime.status === 'rejected' ? runtime.reason.message : null,
+            configurations: configurations.status === 'fulfilled' ? configurations.value : [],
+            configError: configurations.status === 'rejected' ? configurations.reason.message : null,
+            mpls: mpls.status === 'fulfilled' ? mpls.value : [],
+            mplError: mpls.status === 'rejected' ? mpls.reason.message : null
+        };
+    }));
+
+    return enriched;
+}
+
+// ═══════════════════════════════════════════════════
+// Individual artifact API methods (still useful)
+// ═══════════════════════════════════════════════════
+
+/**
+ * Get design-time Integration Flow metadata.
+ */
+async function getIntegrationFlowById(env, iflowId) {
+    const data = await cpiGet(env, `/api/v1/IntegrationDesigntimeArtifacts(Id='${encodeURIComponent(iflowId)}',Version='active')`);
+    return data.d || data;
+}
+
+/**
+ * Get runtime artifact status (deployed iflow).
+ */
+async function getRuntimeArtifact(env, artifactId) {
+    const data = await cpiGet(env, `/api/v1/IntegrationRuntimeArtifacts('${encodeURIComponent(artifactId)}')`);
+    return data.d || data;
+}
+
+/**
+ * Get external parameters (Configurations) of a deployed runtime artifact.
+ */
+async function getConfigurations(env, artifactId) {
+    const data = await cpiGet(env, `/api/v1/IntegrationDesigntimeArtifacts(Id='${encodeURIComponent(artifactId)}',Version='active')/Configurations`);
+    const results = (data.d && data.d.results) || data.results || [];
+    return results;
+}
+
+/**
+ * Get Message Processing Logs for a given integration flow.
+ */
+async function getMessageProcessingLogs(env, iflowId, { top = 20, status = null, dateFrom = null, dateTo = null } = {}) {
+    let filter = `IntegrationFlowName eq '${iflowId}'`;
+    if (status) {
+        filter += ` and Status eq '${status}'`;
+    }
+    if (dateFrom) {
+        // OData v2 datetime literal requires 'YYYY-MM-DDTHH:MM:SS' without timezone suffix
+        const dateFromOdata = String(dateFrom).replace(/\.\d+Z?$/, '').replace('Z', '');
+        filter += ` and LogStart ge datetime'${dateFromOdata}'`;
+    }
+    if (dateTo) {
+        filter += ` and LogEnd le datetime'${dateTo}'`;
+    }
+
+    const data = await cpiGet(env, '/api/v1/MessageProcessingLogs', {
+        $filter: filter,
+        $orderby: 'LogStart desc',
+        $top: top,
+        $expand: 'CustomHeaderProperties',
+        $format: 'json'
+    });
+
+    const results = (data.d && data.d.results) || data.results || [];
+    return results.map(mpl => {
+        // Parse expanded custom headers into a simple object
+        const chpRaw = (mpl.CustomHeaderProperties && mpl.CustomHeaderProperties.results) || [];
+        const customHeaders = {};
+        chpRaw.forEach(h => { customHeaders[h.Name] = h.Value; });
+
+        return {
+            messageGuid: mpl.MessageGuid,
+            correlationId: mpl.CorrelationId,
+            status: mpl.Status,
+            logLevel: mpl.LogLevel,
+            logStart: mpl.LogStart,
+            logEnd: mpl.LogEnd,
+            sender: mpl.Sender,
+            receiver: mpl.Receiver,
+            integrationFlowName: mpl.IntegrationFlowName,
+            integrationArtifact: mpl.IntegrationArtifact,
+            applicationMessageId: mpl.ApplicationMessageId,
+            applicationMessageType: mpl.ApplicationMessageType,
+            customHeaders
+        };
+    });
+}
+
+/**
+ * Get error information for a specific message.
+ */
+async function getMessageErrorInfo(env, messageGuid) {
+    try {
+        const data = await cpiGet(env, `/api/v1/MessageProcessingLogs('${encodeURIComponent(messageGuid)}')/ErrorInformation`);
+        console.log(`[${env}] ErrorInformation raw response for ${messageGuid}:`, JSON.stringify(data).substring(0, 500));
+        const d = data.d || data;
+        // CPI may return the error text in various fields
+        const message = d.Message || d.message || '';
+        if (message) return { message };
+
+        // Fallback: try fetching the $value stream (CPI ErrorInformation is a media resource)
+        console.log(`[${env}] ErrorInformation.Message was empty, trying $value endpoint…`);
+        const { host } = envConfig(env);
+        const token = await getToken(env);
+        const valRes = await axios.get(
+            `${host}/api/v1/MessageProcessingLogs('${encodeURIComponent(messageGuid)}')/ErrorInformation/$value`,
+            { headers: { Authorization: `Bearer ${token}`, Accept: 'text/plain' }, timeout: 30000 }
+        );
+        const valText = typeof valRes.data === 'string' ? valRes.data : JSON.stringify(valRes.data);
+        console.log(`[${env}] ErrorInformation $value (${valText.length} chars):`, valText.substring(0, 300));
+        return { message: valText || '' };
+    } catch (err) {
+        console.error(`[${env}] ErrorInformation request failed for ${messageGuid}:`, err.message);
+        return { message: '' };
+    }
+}
+
+/**
+ * Get custom header properties for a specific message.
+ */
+async function getCustomHeaderProperties(env, messageGuid) {
+    try {
+        const data = await cpiGet(env, `/api/v1/MessageProcessingLogs('${encodeURIComponent(messageGuid)}')/CustomHeaderProperties`);
+        const results = (data.d && data.d.results) || data.results || [];
+        return results.map(h => ({
+            name: h.Name || '',
+            value: h.Value || ''
+        }));
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Get message store entries (run steps) — the log text for a message.
+ */
+async function getMessageStoreEntries(env, messageGuid) {
+    try {
+        const data = await cpiGet(env, `/api/v1/MessageProcessingLogs('${encodeURIComponent(messageGuid)}')/Runs`);
+        const runs = (data.d && data.d.results) || data.results || [];
+        const allSteps = [];
+        for (const run of runs) {
+            const runId = run.Id || run.id;
+            if (!runId) continue;
+            try {
+                const stepData = await cpiGet(env, `/api/v1/MessageProcessingLogRuns('${encodeURIComponent(runId)}')/RunSteps`);
+                const steps = (stepData.d && stepData.d.results) || stepData.results || [];
+                steps.forEach(s => allSteps.push({
+                    phase: s.StepPhase || '',
+                    status: s.StepStatus || '',
+                    startTime: s.StepStart || '',
+                    endTime: s.StepStop || '',
+                    modelStepId: s.ModelStepId || '',
+                    error: s.Error || ''
+                }));
+            } catch { /* skip */ }
+        }
+        return allSteps;
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Full detail for a single MPL: error info + custom headers + run steps
+ */
+async function getMessageDetail(env, messageGuid) {
+    const [errorInfo, customHeaders, runSteps] = await Promise.allSettled([
+        getMessageErrorInfo(env, messageGuid),
+        getCustomHeaderProperties(env, messageGuid),
+        getMessageStoreEntries(env, messageGuid)
+    ]);
+    return {
+        errorInfo: errorInfo.status === 'fulfilled' ? errorInfo.value : { message: '' },
+        customHeaders: customHeaders.status === 'fulfilled' ? customHeaders.value : [],
+        runSteps: runSteps.status === 'fulfilled' ? runSteps.value : []
+    };
+}
+
+// ═══════════════════════════════════════════════════
+// Package listing & name ↔ id resolution
+// ═══════════════════════════════════════════════════
+
+/**
+ * List all packages on a given environment.
+ * Returns array of { id, name, description, version, vendor }.
+ * NOTE: CPI Package Id (technical key) often differs from Package Name.
+ */
+async function listAllPackages(env) {
+    const allPackages = [];
+    let skip = 0;
+    const top = 100;
+    let hasMore = true;
+    while (hasMore) {
+        const data = await cpiGet(env, '/api/v1/IntegrationPackages', {
+            $top: top,
+            $skip: skip,
+            $format: 'json'
+        });
+        const results = (data.d && data.d.results) || data.results || [];
+        results.forEach(p => allPackages.push({
+            id: p.Id,
+            name: p.Name || p.Id,
+            shortText: p.ShortText || '',
+            description: p.Description || '',
+            version: p.Version || '',
+            vendor: p.Vendor || ''
+        }));
+        hasMore = results.length === top;
+        skip += top;
+    }
+    return allPackages;
+}
+
+/**
+ * Resolve a package name (human-readable) to its technical CPI package Id.
+ *
+ * Strategy:
+ *  1. Try fetching directly by the supplied identifier (it may already be the Id).
+ *  2. If that fails, list all packages and find by Name match (case-insensitive).
+ *
+ * Returns { packageId, packageName } or throws if not found.
+ */
+async function resolvePackageId(env, nameOrId) {
+    // 1) Optimistic: try direct fetch (works if user supplied the technical Id)
+    try {
+        const pkg = await getPackage(env, nameOrId);
+        return { packageId: pkg.Id || nameOrId, packageName: pkg.Name || pkg.Id || nameOrId };
+    } catch { /* not found by Id – try by Name */ }
+
+    // 2) Search by Name in the full package list
+    const allPkgs = await listAllPackages(env);
+    const needle = nameOrId.toLowerCase();
+    const match = allPkgs.find(p => (p.name || '').toLowerCase() === needle)
+               || allPkgs.find(p => (p.id || '').toLowerCase() === needle);
+    if (match) {
+        return { packageId: match.id, packageName: match.name };
+    }
+    throw new Error(`Package "${nameOrId}" not found on ${env}.`);
+}
+
+module.exports = {
+    getPackage,
+    getPackageIflows,
+    getPackageSummary,
+    listAllPackages,
+    resolvePackageId,
+    getIntegrationFlowById,
+    getRuntimeArtifact,
+    getConfigurations,
+    getMessageProcessingLogs,
+    getMessageErrorInfo,
+    getCustomHeaderProperties,
+    getMessageStoreEntries,
+    getMessageDetail
+};

@@ -1,0 +1,8 @@
+node_modules/
+.env
+*.log
+insight_cache.db
+insight_cache.db-shm
+insight_cache.db-wal
+insight_cache.json
+docsAndTags.csv
