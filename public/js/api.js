@@ -28,6 +28,7 @@ const Api = (() => {
     return {
         // ── App capabilities ───────────────────
         getHealth() { return request('/api/health'); },
+        logPerformance(payload) { return post('/api/performance', payload); },
 
         // ── Environment ─────────────────────────
         getEnvironments() { return request('/api/environments'); },
@@ -68,6 +69,14 @@ const Api = (() => {
             return request(`/api/${env}/package/${encodeURIComponent(packageId)}/summary?${params}`);
         },
 
+        /** Lightweight health summary used on the environment selector */
+        getPackageHealthSummary(env, packageName, { top = 20, dateFrom = '' } = {}) {
+            const params = new URLSearchParams();
+            if (top) params.set('top', top);
+            if (dateFrom) params.set('dateFrom', dateFrom);
+            return request(`/api/${env}/package-health/${encodeURIComponent(packageName)}?${params}`);
+        },
+
         // ── MPL detail ──────────────────────────
         /** Get full MPL detail: error info + custom headers + run steps */
         getMplDetail(env, messageGuid, iflowName) {
@@ -105,6 +114,22 @@ const Api = (() => {
                 out[env] = {
                     data: r.status === 'fulfilled' ? r.value : [],
                     error: r.status === 'rejected' ? r.reason.message : null
+                };
+            });
+            return out;
+        },
+
+        async getAllHealthSummaries(envIds, packageName, opts = {}) {
+            const results = await Promise.allSettled(
+                envIds.map(async env => Api.getPackageHealthSummary(env, packageName, opts))
+            );
+            const out = {};
+            envIds.forEach((env, i) => {
+                const result = results[i];
+                out[env] = {
+                    data: null,
+                    summary: result.status === 'fulfilled' ? result.value.summary : null,
+                    error: result.status === 'rejected' ? result.reason.message : null
                 };
             });
             return out;

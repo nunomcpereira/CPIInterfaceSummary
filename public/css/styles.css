@@ -721,6 +721,108 @@ tbody tr:last-child td { border-bottom: none; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+.loading-panel {
+    width: min(760px, 100%);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-md);
+    padding: 24px;
+    text-align: left;
+}
+
+.loading-panel-header {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 16px;
+}
+
+.loading-panel-title {
+    font-size: 1.05rem;
+    font-weight: 700;
+    margin-bottom: 4px;
+}
+
+.loading-panel-subtitle {
+    color: var(--color-text-secondary);
+    font-size: 0.85rem;
+}
+
+.loading-panel-total {
+    margin-left: auto;
+    color: var(--color-text-secondary);
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+.loading-step-list {
+    display: grid;
+    gap: 10px;
+}
+
+.loading-step {
+    display: grid;
+    grid-template-columns: 22px 1fr auto;
+    gap: 10px;
+    align-items: start;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    background: var(--color-bg);
+    border: 1px solid transparent;
+}
+
+.loading-step.running {
+    border-color: rgba(10, 110, 209, 0.2);
+}
+
+.loading-step.completed {
+    border-color: rgba(16, 126, 62, 0.18);
+}
+
+.loading-step.failed {
+    border-color: rgba(187, 0, 0, 0.2);
+}
+
+.loading-step-icon {
+    width: 22px;
+    text-align: center;
+    color: var(--color-text-secondary);
+}
+
+.loading-step.running .loading-step-icon {
+    color: var(--color-primary);
+}
+
+.loading-step.completed .loading-step-icon {
+    color: var(--color-success);
+}
+
+.loading-step.failed .loading-step-icon {
+    color: var(--color-error);
+}
+
+.loading-step-name {
+    font-weight: 600;
+    margin-bottom: 2px;
+}
+
+.loading-step-detail,
+.loading-step-error {
+    font-size: 0.8rem;
+    color: var(--color-text-secondary);
+}
+
+.loading-step-error {
+    color: var(--color-error);
+}
+
+.loading-step-duration {
+    font-size: 0.78rem;
+    color: var(--color-text-secondary);
+    white-space: nowrap;
+}
+
 .inline-spinner {
     width: 16px; height: 16px;
     border: 2px solid var(--color-border);

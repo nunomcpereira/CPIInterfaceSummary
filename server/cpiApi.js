@@ -13,6 +13,180 @@ const axios = require('axios');
 
 // ── Token cache per environment ─────────────────
 const tokenCache = {};  // { ENV: { token, expiresAt } }
+const packageListCache = new Map();
+const packageResolveCache = new Map();
+const packageSummaryCache = new Map();
+
+const PACKAGE_LIST_TTL_MS = 5 * 60 * 1000;
+const PACKAGE_RESOLVE_TTL_MS = 10 * 60 * 1000;
+const PACKAGE_SUMMARY_TTL_MS = 2 * 60 * 1000;
+const SUMMARY_CACHE_BUCKET_MS = 5 * 60 * 1000;
+const SUMMARY_CONCURRENCY = Math.max(1, parseInt(process.env.SUMMARY_CONCURRENCY || '3', 10) || 3);
+
+function cloneValue(value) {
+    if (typeof structuredClone === 'function') {
+        return structuredClone(value);
+    }
+    return JSON.parse(JSON.stringify(value));
+}
+
+function getCacheEntry(cache, key) {
+    const entry = cache.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+        cache.delete(key);
+        return null;
+    }
+    return entry.value;
+}
+
+function setCacheEntry(cache, key, value, ttlMs) {
+    cache.set(key, {
+        value,
+        expiresAt: Date.now() + ttlMs
+    });
+    return value;
+}
+
+async function asyncMapLimit(items, limit, mapper) {
+    const results = new Array(items.length);
+    let currentIndex = 0;
+
+    const workers = new Array(Math.min(limit, items.length)).fill(null).map(async () => {
+        while (true) {
+            const index = currentIndex;
+            currentIndex += 1;
+            if (index >= items.length) break;
+            results[index] = await mapper(items[index], index);
+        }
+    });
+
+    await Promise.all(workers);
+    return results;
+}
+
+function normalizeDateKey(dateFrom) {
+    if (!dateFrom) return 'all';
+    const ms = new Date(dateFrom).getTime();
+    if (!Number.isFinite(ms)) return String(dateFrom);
+    return `bucket:${Math.floor(ms / SUMMARY_CACHE_BUCKET_MS)}`;
+}
+
+function buildSummaryCacheKey(env, packageId, options = {}) {
+    return JSON.stringify({
+        env,
+        packageId,
+        mode: options.mode || 'summary',
+        mplTop: options.mplTop || 20,
+        mplStatus: options.mplStatus || '',
+        mplDateFrom: normalizeDateKey(options.mplDateFrom),
+        includeConfigurations: options.includeConfigurations !== false
+    });
+}
+
+function buildPackageHealthSummary(iflows) {
+    const counts = { COMPLETED: 0, FAILED: 0, PROCESSING: 0, OTHER: 0 };
+    let runtimeIssues = 0;
+    let mplIssues = 0;
+    let lastLogStart = '';
+
+    (iflows || []).forEach(iflow => {
+        if (iflow.runtimeError) runtimeIssues += 1;
+        if (iflow.mplError) mplIssues += 1;
+
+        (iflow.mpls || []).forEach(mpl => {
+            const status = (mpl.status || '').toUpperCase();
+            if (Object.prototype.hasOwnProperty.call(counts, status)) counts[status] += 1;
+            else counts.OTHER += 1;
+            if (!lastLogStart || parseDateValue(mpl.logStart) > parseDateValue(lastLogStart)) {
+                lastLogStart = mpl.logStart;
+            }
+        });
+    });
+
+    const totalMessages = counts.COMPLETED + counts.FAILED + counts.PROCESSING + counts.OTHER;
+    let level = 'healthy';
+    let label = 'Healthy';
+    let reason = 'Recent MPL activity shows no failed or processing messages.';
+
+    if ((iflows || []).length === 0) {
+        level = 'warning';
+        label = 'No Artifacts';
+        reason = 'The package resolved, but no integration artifacts were returned.';
+    } else if (counts.FAILED > 0) {
+        level = 'critical';
+        label = 'Failures';
+        reason = `${counts.FAILED} failed message${counts.FAILED === 1 ? '' : 's'} detected in the current summary.`;
+    } else if (counts.PROCESSING > 0) {
+        level = 'warning';
+        label = 'Processing';
+        reason = `${counts.PROCESSING} message${counts.PROCESSING === 1 ? '' : 's'} still processing.`;
+    } else if (runtimeIssues || mplIssues) {
+        level = 'warning';
+        label = 'Partial Data';
+        reason = 'Some runtime or message data could not be loaded cleanly.';
+    } else if (totalMessages === 0) {
+        level = 'warning';
+        label = 'No Traffic';
+        reason = 'No MPL records were returned for the current package summary.';
+    }
+
+    return {
+        level,
+        label,
+        reason,
+        counts,
+        totalMessages,
+        totalArtifacts: (iflows || []).length,
+        lastLogStart,
+        runtimeIssues,
+        configIssues: 0,
+        mplIssues
+    };
+}
+
+function parseDateValue(raw) {
+    if (!raw) return 0;
+    const match = String(raw).match(/Date\((\d+)\)/);
+    if (match) return parseInt(match[1], 10);
+    const parsed = new Date(raw).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+
+async function enrichPackageIflows(env, iflows, {
+    includeConfigurations = true,
+    mplTop = 20,
+    mplStatus = null,
+    mplDateFrom = null
+} = {}) {
+    return asyncMapLimit(iflows, SUMMARY_CONCURRENCY, async (iflow) => {
+        const runtimePromise = getRuntimeArtifact(env, iflow.id);
+        const configPromise = includeConfigurations
+            ? getConfigurations(env, iflow.id)
+            : Promise.resolve([]);
+        const mplPromise = getMessageProcessingLogs(env, iflow.id, {
+            top: mplTop,
+            status: mplStatus,
+            dateFrom: mplDateFrom
+        });
+
+        const [runtime, configurations, mpls] = await Promise.allSettled([
+            runtimePromise,
+            configPromise,
+            mplPromise
+        ]);
+
+        return {
+            ...iflow,
+            runtime: runtime.status === 'fulfilled' ? runtime.value : null,
+            runtimeError: runtime.status === 'rejected' ? runtime.reason.message : null,
+            configurations: configurations.status === 'fulfilled' ? configurations.value : [],
+            configError: includeConfigurations && configurations.status === 'rejected' ? configurations.reason.message : null,
+            mpls: mpls.status === 'fulfilled' ? mpls.value : [],
+            mplError: mpls.status === 'rejected' ? mpls.reason.message : null
+        };
+    });
+}
 
 /**
  * Return environment config from process.env
@@ -103,28 +277,52 @@ async function getPackageIflows(env, packageId) {
  * configurations + MPLs in parallel, then return a single object.
  */
 async function getPackageSummary(env, packageId, { mplTop = 20, mplStatus = null, mplDateFrom = null } = {}) {
-    // 1. Get all iFlows in the package
+    const cacheKey = buildSummaryCacheKey(env, packageId, {
+        mode: 'summary',
+        mplTop,
+        mplStatus,
+        mplDateFrom,
+        includeConfigurations: true
+    });
+    const cached = getCacheEntry(packageSummaryCache, cacheKey);
+    if (cached) {
+        return cloneValue(cached);
+    }
+
     const iflows = await getPackageIflows(env, packageId);
+    const enriched = await enrichPackageIflows(env, iflows, {
+        includeConfigurations: true,
+        mplTop,
+        mplStatus,
+        mplDateFrom
+    });
 
-    // 2. For each iFlow, fetch runtime, configs and MPLs in parallel
-    const enriched = await Promise.all(iflows.map(async (iflow) => {
-        const [runtime, configurations, mpls] = await Promise.allSettled([
-            getRuntimeArtifact(env, iflow.id),
-            getConfigurations(env, iflow.id),
-            getMessageProcessingLogs(env, iflow.id, { top: mplTop, status: mplStatus, dateFrom: mplDateFrom })
-        ]);
-        return {
-            ...iflow,
-            runtime: runtime.status === 'fulfilled' ? runtime.value : null,
-            runtimeError: runtime.status === 'rejected' ? runtime.reason.message : null,
-            configurations: configurations.status === 'fulfilled' ? configurations.value : [],
-            configError: configurations.status === 'rejected' ? configurations.reason.message : null,
-            mpls: mpls.status === 'fulfilled' ? mpls.value : [],
-            mplError: mpls.status === 'rejected' ? mpls.reason.message : null
-        };
-    }));
+    setCacheEntry(packageSummaryCache, cacheKey, enriched, PACKAGE_SUMMARY_TTL_MS);
+    return cloneValue(enriched);
+}
 
-    return enriched;
+async function getPackageHealthSummary(env, packageId, { mplTop = 20, mplDateFrom = null } = {}) {
+    const cacheKey = buildSummaryCacheKey(env, packageId, {
+        mode: 'health',
+        mplTop,
+        mplDateFrom,
+        includeConfigurations: false
+    });
+    const cached = getCacheEntry(packageSummaryCache, cacheKey);
+    if (cached) {
+        return cloneValue(cached);
+    }
+
+    const iflows = await getPackageIflows(env, packageId);
+    const enriched = await enrichPackageIflows(env, iflows, {
+        includeConfigurations: false,
+        mplTop,
+        mplDateFrom
+    });
+    const summary = buildPackageHealthSummary(enriched);
+
+    setCacheEntry(packageSummaryCache, cacheKey, summary, PACKAGE_SUMMARY_TTL_MS);
+    return cloneValue(summary);
 }
 
 // ═══════════════════════════════════════════════════
@@ -307,6 +505,11 @@ async function getMessageDetail(env, messageGuid) {
  * NOTE: CPI Package Id (technical key) often differs from Package Name.
  */
 async function listAllPackages(env) {
+    const cached = getCacheEntry(packageListCache, env);
+    if (cached) {
+        return cloneValue(cached);
+    }
+
     const allPackages = [];
     let skip = 0;
     const top = 100;
@@ -329,7 +532,8 @@ async function listAllPackages(env) {
         hasMore = results.length === top;
         skip += top;
     }
-    return allPackages;
+    setCacheEntry(packageListCache, env, allPackages, PACKAGE_LIST_TTL_MS);
+    return cloneValue(allPackages);
 }
 
 /**
@@ -342,10 +546,21 @@ async function listAllPackages(env) {
  * Returns { packageId, packageName } or throws if not found.
  */
 async function resolvePackageId(env, nameOrId) {
+    const cacheKey = `${env}:${String(nameOrId || '').toLowerCase()}`;
+    const cached = getCacheEntry(packageResolveCache, cacheKey);
+    if (cached) {
+        if (cached.error) {
+            throw new Error(cached.message);
+        }
+        return { ...cached };
+    }
+
     // 1) Optimistic: try direct fetch (works if user supplied the technical Id)
     try {
         const pkg = await getPackage(env, nameOrId);
-        return { packageId: pkg.Id || nameOrId, packageName: pkg.Name || pkg.Id || nameOrId };
+        const resolved = { packageId: pkg.Id || nameOrId, packageName: pkg.Name || pkg.Id || nameOrId };
+        setCacheEntry(packageResolveCache, cacheKey, resolved, PACKAGE_RESOLVE_TTL_MS);
+        return { ...resolved };
     } catch { /* not found by Id – try by Name */ }
 
     // 2) Search by Name in the full package list
@@ -354,15 +569,21 @@ async function resolvePackageId(env, nameOrId) {
     const match = allPkgs.find(p => (p.name || '').toLowerCase() === needle)
                || allPkgs.find(p => (p.id || '').toLowerCase() === needle);
     if (match) {
-        return { packageId: match.id, packageName: match.name };
+        const resolved = { packageId: match.id, packageName: match.name };
+        setCacheEntry(packageResolveCache, cacheKey, resolved, PACKAGE_RESOLVE_TTL_MS);
+        return { ...resolved };
     }
-    throw new Error(`Package "${nameOrId}" not found on ${env}.`);
+
+    const message = `Package "${nameOrId}" not found on ${env}.`;
+    setCacheEntry(packageResolveCache, cacheKey, { error: true, message }, PACKAGE_RESOLVE_TTL_MS);
+    throw new Error(message);
 }
 
 module.exports = {
     getPackage,
     getPackageIflows,
     getPackageSummary,
+    getPackageHealthSummary,
     listAllPackages,
     resolvePackageId,
     getIntegrationFlowById,

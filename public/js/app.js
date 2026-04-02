@@ -53,6 +53,7 @@ const App = (() => {
         urlInfo: null,
         allEnvUrlInfo: {},
         docsEnabled: true,
+        debugMode: false,
         mplAdditionalFilters: ['IdTech', 'IdBusiness', 'SAP_Receiver'],
         uiConfig: {
             showPackageOverviewHealth: true,
@@ -74,6 +75,15 @@ const App = (() => {
 
     // Tracks which package is currently loaded in state.allEnvsData
     let allEnvsDataPackage = '';
+    let allEnvsDataScope = 'recent';
+    let currentLoadingSession = null;
+
+    function getAllEnvsDataScope(section, filters = state.filters) {
+        if (normalizeDashboardSection(section || 'overview') !== 'mpls') {
+            return 'recent';
+        }
+        return `mpls:${filters.timerange || 'all'}`;
+    }
 
     // ── View Management ──────────────────────────
 
@@ -113,6 +123,7 @@ const App = (() => {
         try {
             const health = await Api.getHealth();
             state.docsEnabled = !!health.docsEnabled;
+            state.debugMode = !!health.debugMode;
             if (Array.isArray(health.mplAdditionalFilters)) {
                 state.mplAdditionalFilters = health.mplAdditionalFilters;
             }
@@ -124,6 +135,7 @@ const App = (() => {
             }
         } catch {
             state.docsEnabled = true;
+            state.debugMode = false;
         }
         state.filters.additional = normalizeAdditionalFilterState(state.filters.additional);
         applyDocsCapabilities();
@@ -137,7 +149,138 @@ const App = (() => {
         });
     }
 
-    function showLoading() { showView('loading'); }
+    function formatDuration(ms) {
+        const safe = Number(ms || 0);
+        if (safe < 1000) return `${Math.round(safe)} ms`;
+        return `${(safe / 1000).toFixed(2)} s`;
+    }
+
+    function escapeLoadingText(value) {
+        return String(value || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function buildLoadingMarkup(message = 'Loading…', session = null) {
+        if (!state.debugMode || !session) {
+            return `<div class="spinner"></div><p>${escapeLoadingText(message)}</p>`;
+        }
+
+        const steps = session.steps.map(step => {
+            const icon = step.status === 'completed' ? '✓' : (step.status === 'failed' ? '!' : '…');
+            const duration = step.durationMs != null ? formatDuration(step.durationMs) : 'running';
+            return `<div class="loading-step ${escapeLoadingText(step.status)}">
+                <div class="loading-step-icon">${icon}</div>
+                <div>
+                    <div class="loading-step-name">${escapeLoadingText(step.label)}</div>
+                    ${step.detail ? `<div class="loading-step-detail">${escapeLoadingText(step.detail)}</div>` : ''}
+                    ${step.error ? `<div class="loading-step-error">${escapeLoadingText(step.error)}</div>` : ''}
+                </div>
+                <div class="loading-step-duration">${escapeLoadingText(duration)}</div>
+            </div>`;
+        }).join('');
+
+        const totalElapsedMs = performance.now() - session.startedAt;
+        return `<div class="loading-panel">
+            <div class="loading-panel-header">
+                <div class="spinner"></div>
+                <div>
+                    <div class="loading-panel-title">${escapeLoadingText(session.title || message)}</div>
+                    <div class="loading-panel-subtitle">${escapeLoadingText(session.currentStep || 'Preparing request…')}</div>
+                </div>
+                <div class="loading-panel-total">${escapeLoadingText(formatDuration(totalElapsedMs))}</div>
+            </div>
+            <div class="loading-step-list">${steps || `<div class="loading-step running"><div class="loading-step-icon">…</div><div><div class="loading-step-name">${escapeLoadingText(message)}</div></div><div class="loading-step-duration">running</div></div>`}</div>
+        </div>`;
+    }
+
+    function renderLoadingHost(host, message = 'Loading…', session = null) {
+        if (!host) return;
+        host.innerHTML = buildLoadingMarkup(message, session);
+    }
+
+    function showLoading(message = 'Loading…', host = views.loading) {
+        renderLoadingHost(host, message, state.debugMode ? currentLoadingSession : null);
+        if (host === views.loading) {
+            showView('loading');
+        }
+    }
+
+    function beginLoadingSession(title, { host = views.loading, context = {} } = {}) {
+        currentLoadingSession = {
+            title,
+            host,
+            context,
+            steps: [],
+            currentStep: '',
+            startedAt: performance.now(),
+            startedAtIso: new Date().toISOString()
+        };
+        showLoading(title, host);
+        return currentLoadingSession;
+    }
+
+    async function runLoadingStep(session, label, task, { detail = '' } = {}) {
+        if (!session) return task();
+
+        const step = {
+            label,
+            detail,
+            status: 'running',
+            startedAt: performance.now(),
+            durationMs: null,
+            error: ''
+        };
+        session.currentStep = label;
+        session.steps.push(step);
+        renderLoadingHost(session.host, session.title, session);
+
+        try {
+            const result = await task();
+            step.status = 'completed';
+            step.durationMs = performance.now() - step.startedAt;
+            session.currentStep = '';
+            renderLoadingHost(session.host, session.title, session);
+            return result;
+        } catch (err) {
+            step.status = 'failed';
+            step.durationMs = performance.now() - step.startedAt;
+            step.error = err && err.message ? err.message : 'Unknown error';
+            session.currentStep = '';
+            renderLoadingHost(session.host, session.title, session);
+            throw err;
+        }
+    }
+
+    function finishLoadingSession(session, status = 'completed', extra = {}) {
+        if (!session) return;
+
+        const payload = {
+            title: session.title,
+            status,
+            context: session.context,
+            startedAt: session.startedAtIso,
+            totalDurationMs: Number((performance.now() - session.startedAt).toFixed(2)),
+            steps: session.steps.map(step => ({
+                label: step.label,
+                detail: step.detail,
+                status: step.status,
+                durationMs: step.durationMs == null ? null : Number(step.durationMs.toFixed(2)),
+                error: step.error || ''
+            })),
+            extra
+        };
+
+        if (currentLoadingSession === session) {
+            currentLoadingSession = null;
+        }
+
+        if (state.debugMode) {
+            void Api.logPerformance(payload).catch(() => {});
+        }
+    }
 
     function showError(message) {
         errorMsg.textContent = message;
@@ -149,6 +292,48 @@ const App = (() => {
             ? { mid: state.routeMid }
             : { package: state.routePackage || state.package };
         return { ...base, ...overrides };
+    }
+
+    function getRecentMplDateFrom() {
+        return new Date(Date.now() - (24 * 60 * 60 * 1000)).toISOString();
+    }
+
+    function getDefaultMplTimeRange() {
+        return '1d';
+    }
+
+    function timeRangeToDateFrom(range) {
+        if (!range) return '';
+        const now = Date.now();
+        const offsets = {
+            '5m': 5 * 60 * 1000,
+            '1h': 60 * 60 * 1000,
+            '1d': 24 * 60 * 60 * 1000,
+            '1w': 7 * 24 * 60 * 60 * 1000,
+            '1M': 30 * 24 * 60 * 60 * 1000
+        };
+        const ms = offsets[range];
+        if (!ms) return '';
+        return new Date(now - ms).toISOString();
+    }
+
+    function buildSummaryOptions(section, filters = state.filters) {
+        const activeSection = normalizeDashboardSection(section || 'overview');
+        const apiOpts = { top: 20 };
+
+        if (activeSection === 'mpls') {
+            if (filters.status) {
+                apiOpts.status = filters.status;
+            }
+            const dateFrom = timeRangeToDateFrom(filters.timerange);
+            if (dateFrom) {
+                apiOpts.dateFrom = dateFrom;
+            }
+            return apiOpts;
+        }
+
+        apiOpts.dateFrom = getRecentMplDateFrom();
+        return apiOpts;
     }
 
     // ── Route Handler ────────────────────────────
@@ -164,15 +349,22 @@ const App = (() => {
 
         // 1) MID resolution: ?mid=MID-xxx → resolve behind the scenes, keep ?mid=
         if (route.mid && !route.package) {
-            showLoading();
+            const session = beginLoadingSession('Resolving MID', {
+                context: { route: 'mid-resolution', mid: route.mid }
+            });
             try {
-                const res = await Api.resolveMid(route.mid);
+                const res = await runLoadingStep(session, 'Resolve MID to package', () => Api.resolveMid(route.mid), {
+                    detail: route.mid
+                });
                 if (res.packageName) {
                     resolvedPackage = res.packageName;
+                    finishLoadingSession(session, 'completed', { packageName: resolvedPackage });
                 } else {
+                    finishLoadingSession(session, 'failed', { reason: 'Package not found for MID' });
                     showError(`Could not resolve "${route.mid}" to a package. Verify the MID is correct or that DOCS_AND_TAGS_URL is configured.`);
                 }
             } catch (err) {
+                finishLoadingSession(session, 'failed', { reason: err.message });
                 showError(`MID resolution failed: ${err.message}`);
             }
         }
@@ -208,8 +400,19 @@ const App = (() => {
             messagetype: route.messagetype || '',
             additional: normalizeAdditionalFilterState(route.additionalFilters || {}),
             mplid: route.mplid || '',
-            timerange: route.timerange || ''
+            timerange: state.section === 'mpls' ? (route.timerange || getDefaultMplTimeRange()) : (route.timerange || '')
         };
+
+        if (state.section === 'mpls' && !route.timerange) {
+            Router.replaceFilters({
+                status: state.filters.status,
+                message: state.filters.message,
+                messagetype: state.filters.messagetype,
+                mplid: state.filters.mplid,
+                timerange: state.filters.timerange,
+                additionalFilters: state.filters.additional
+            });
+        }
 
         // 4) Full dashboard
         await showDashboard(resolvedPackage, state.env, state.section);
@@ -239,13 +442,16 @@ const App = (() => {
             }
         } catch { /* ignore cache errors */ }
 
-        showLoading();
+        const session = beginLoadingSession('Loading package directory', {
+            context: { view: 'packages' }
+        });
         try {
-            const response = await Api.getPackageDirectory();
+            const response = await runLoadingStep(session, 'Fetch package directory', () => Api.getPackageDirectory());
             const packages = response.packages || [];
             state.docsEnabled = !!response.docsEnabled;
             applyDocsCapabilities();
             if (!packages.length) {
+                finishLoadingSession(session, 'completed', { packages: 0 });
                 showView('welcome');
                 return;
             }
@@ -256,12 +462,18 @@ const App = (() => {
                     timestamp: Date.now()
                 }));
             } catch { /* ignore storage quota errors */ }
-            Components.renderPackageList(pkgListContainer, packages, {
-                docsEnabled: state.docsEnabled,
-                onSelect: (pkg) => Router.navigate({ package: pkg })
+            await runLoadingStep(session, 'Render package directory', async () => {
+                Components.renderPackageList(pkgListContainer, packages, {
+                    docsEnabled: state.docsEnabled,
+                    onSelect: (pkg) => Router.navigate({ package: pkg })
+                });
+            }, {
+                detail: `${packages.length} packages`
             });
+            finishLoadingSession(session, 'completed', { packages: packages.length });
             showView('packages');
         } catch (err) {
+            finishLoadingSession(session, 'failed', { reason: err.message });
             // Fallback: show welcome card if CSV not available
             console.warn('Package directory unavailable:', err.message);
             showView('welcome');
@@ -271,23 +483,20 @@ const App = (() => {
     // ── Environment Selector ─────────────────────
 
     async function showEnvironmentSelector(pkg) {
-        showLoading();
+        const session = beginLoadingSession('Loading environment selector', {
+            context: { view: 'environments', package: pkg }
+        });
         try {
-            const [envs, meta] = await Promise.all([
+            const [envs, meta] = await runLoadingStep(session, 'Load environments and package metadata', () => Promise.all([
                 Api.getEnvironments(),
                 Api.getPackageMeta(pkg).catch(() => null)
-            ]);
+            ]));
             state.environments = envs;
             envSubtitle.textContent = `Interface Package: ${pkg}`;
 
             const configuredEnvIds = envs
                 .filter(env => env.id !== 'ALL' && env.configured)
                 .map(env => env.id);
-
-            let envHealthData = {};
-            if (configuredEnvIds.length) {
-                envHealthData = await Api.getAllSummaries(configuredEnvIds, pkg, { top: 20 });
-            }
 
             const envMidBadge = document.getElementById('envMidBadge');
             if (envMidBadge) {
@@ -298,16 +507,52 @@ const App = (() => {
                 envMidBadge.style.display = mids ? '' : 'none';
             }
 
-            if (state.uiConfig.showPackageOverviewHealth) {
-                envHealthDashboard.style.display = '';
-                Components.renderEnvironmentHealthDashboard(envHealthDashboard, envs, envHealthData);
-            } else {
+            await runLoadingStep(session, 'Render environment selector', async () => {
                 envHealthDashboard.innerHTML = '';
-                envHealthDashboard.style.display = 'none';
-            }
-            Components.renderEnvironmentTiles(envTiles, envs, pkg, envHealthData, getRouteReference());
+                envHealthDashboard.style.display = state.uiConfig.showPackageOverviewHealth ? '' : 'none';
+                Components.renderEnvironmentTiles(envTiles, envs, pkg, {}, getRouteReference());
+            });
+            finishLoadingSession(session, 'completed', { environments: envs.length });
             showView('environments');
+
+            if (state.uiConfig.showPackageOverviewHealth && configuredEnvIds.length) {
+                if (state.debugMode) {
+                    const healthSession = beginLoadingSession('Loading environment health', {
+                        host: envHealthDashboard,
+                        context: { view: 'environment-health', package: pkg }
+                    });
+                    try {
+                        const envHealthData = await runLoadingStep(healthSession, 'Load recent environment health summary', () => Api.getAllHealthSummaries(configuredEnvIds, pkg, {
+                            top: 20,
+                            dateFrom: getRecentMplDateFrom()
+                        }), {
+                            detail: `${configuredEnvIds.length} environments`
+                        });
+                        await runLoadingStep(healthSession, 'Render environment health', async () => {
+                            Components.renderEnvironmentHealthDashboard(envHealthDashboard, envs, envHealthData);
+                            Components.renderEnvironmentTiles(envTiles, envs, pkg, envHealthData, getRouteReference());
+                        });
+                        finishLoadingSession(healthSession, 'completed', { environments: configuredEnvIds.length });
+                    } catch (healthErr) {
+                        finishLoadingSession(healthSession, 'failed', { reason: healthErr.message });
+                        console.warn('Environment health unavailable:', healthErr.message);
+                        envHealthDashboard.innerHTML = '';
+                    }
+                } else {
+                    Api.getAllHealthSummaries(configuredEnvIds, pkg, {
+                        top: 20,
+                        dateFrom: getRecentMplDateFrom()
+                    }).then(envHealthData => {
+                        Components.renderEnvironmentHealthDashboard(envHealthDashboard, envs, envHealthData);
+                        Components.renderEnvironmentTiles(envTiles, envs, pkg, envHealthData, getRouteReference());
+                    }).catch(healthErr => {
+                        console.warn('Environment health unavailable:', healthErr.message);
+                        envHealthDashboard.innerHTML = '';
+                    });
+                }
+            }
         } catch (err) {
+            finishLoadingSession(session, 'failed', { reason: err.message });
             showError(`Failed to load environments: ${err.message}`);
         }
     }
@@ -378,7 +623,9 @@ const App = (() => {
             return;
         }
 
-        showLoading();
+        const session = beginLoadingSession(`Loading ${Components.sectionLabel(activeSection)}`, {
+            context: { view: 'dashboard', package: pkg, env, section: activeSection }
+        });
         activateTab(activeSection);
 
         try {
@@ -387,26 +634,28 @@ const App = (() => {
             if (state.packageId && state.package === pkg && state.env === env) {
                 // already resolved
             } else {
-                const resolved = await Api.resolvePackageId(env, pkg);
+                const resolved = await runLoadingStep(session, 'Resolve package technical ID', () => Api.resolvePackageId(env, pkg), {
+                    detail: `${pkg} on ${env}`
+                });
                 state.packageId = resolved.packageId;
                 state.packageName = resolved.packageName;
             }
 
             dashTitle.textContent = `${state.packageName} — ${env}`;
-            loadDashMeta(state.packageName, env, state.packageId);
+            await runLoadingStep(session, 'Load package metadata', () => loadDashMeta(state.packageName, env, state.packageId));
 
-            // Build API options: if we have a status filter from URL, pass it
-            const apiOpts = { top: 20 };
-            if (state.filters.status) {
-                apiOpts.status = state.filters.status;
-            }
+            const apiOpts = buildSummaryOptions(activeSection);
 
             // Use the technical packageId for CPI API calls
-            state.iflows = await Api.getPackageSummary(env, state.packageId, apiOpts);
+            state.iflows = await runLoadingStep(session, 'Load package summary', () => Api.getPackageSummary(env, state.packageId, apiOpts), {
+                detail: activeSection === 'mpls' ? 'Includes message data for selected time range' : 'Includes recent 24h message summary'
+            });
             state.urlInfo = null;
-            await renderSection(activeSection);
+            await runLoadingStep(session, `Render ${Components.sectionLabel(activeSection)}`, () => renderSection(activeSection));
+            finishLoadingSession(session, 'completed', { iflows: state.iflows.length });
             showView('dashboard');
         } catch (err) {
+            finishLoadingSession(session, 'failed', { reason: err.message });
             showError(`Failed to load data from ${env}: ${err.message}`);
         }
     }
@@ -414,16 +663,23 @@ const App = (() => {
     // ── ALL-environments dashboard ───────────────
 
     async function showAllDashboard(pkg, section) {
-        showLoading();
         const activeSection = normalizeDashboardSection(section || 'overview');
+        const session = beginLoadingSession(`Loading ${Components.sectionLabel(activeSection)}`, {
+            context: { view: 'dashboard-all', package: pkg, section: activeSection }
+        });
         activateTab(activeSection);
 
         try {
             // Re-use cached data if same package
-            if (allEnvsDataPackage !== pkg || Object.keys(state.allEnvsData).length === 0) {
+            const requestedScope = getAllEnvsDataScope(activeSection);
+            if (
+                allEnvsDataPackage !== pkg ||
+                Object.keys(state.allEnvsData).length === 0 ||
+                allEnvsDataScope !== requestedScope
+            ) {
                 // Load environments if not yet cached
                 if (!state.environments.length) {
-                    state.environments = await Api.getEnvironments();
+                    state.environments = await runLoadingStep(session, 'Load configured environments', () => Api.getEnvironments());
                 }
                 const realEnvs = state.environments
                     .filter(e => e.id !== 'ALL' && e.configured)
@@ -434,16 +690,21 @@ const App = (() => {
                     return;
                 }
 
-                state.allEnvsData = await Api.getAllSummaries(realEnvs, pkg);
+                state.allEnvsData = await runLoadingStep(session, 'Load environment summaries', () => Api.getAllSummaries(realEnvs, pkg, buildSummaryOptions(activeSection)), {
+                    detail: `${realEnvs.length} environments`
+                });
                 state.allEnvUrlInfo = {};
                 allEnvsDataPackage = pkg;
+                allEnvsDataScope = requestedScope;
             }
 
             dashTitle.textContent = `${pkg} — ALL Environments`;
-            loadDashMeta(pkg, null, null);
-            await renderAllSection(activeSection);
+            await runLoadingStep(session, 'Load package metadata', () => loadDashMeta(pkg, null, null));
+            await runLoadingStep(session, `Render ${Components.sectionLabel(activeSection)}`, () => renderAllSection(activeSection));
+            finishLoadingSession(session, 'completed', { environments: Object.keys(state.allEnvsData).length });
             showView('dashboard');
         } catch (err) {
+            finishLoadingSession(session, 'failed', { reason: err.message });
             showError(`Failed to load all environments: ${err.message}`);
         }
     }
@@ -460,6 +721,7 @@ const App = (() => {
                 break;
             case 'mpls':
                 Components.renderMPLsAll(dashContent, state.allEnvsData, {
+                    onRefresh: (filters) => reloadAllWithFilters(filters),
                     filters: state.filters,
                     additionalFilters: state.mplAdditionalFilters
                 });
@@ -578,17 +840,70 @@ const App = (() => {
             additionalFilters: state.filters.additional
         });
 
-        dashContent.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:12px">Refreshing…</p></div>';
+        const session = beginLoadingSession('Refreshing Messages', {
+            host: dashContent,
+            context: { view: 'mpls-refresh', env: state.env, package: state.package }
+        });
         try {
             // Use the resolved technical packageId
-            state.iflows = await Api.getPackageSummary(state.env, state.packageId || state.package, { top, status, dateFrom });
-            Components.renderMPLs(dashContent, state.iflows, {
-                onRefresh: (f) => reloadWithFilters(f),
-                env: state.env,
-                filters: state.filters,
-                additionalFilters: state.mplAdditionalFilters
+            state.iflows = await runLoadingStep(session, 'Load filtered message summary', () => Api.getPackageSummary(state.env, state.packageId || state.package, { top, status, dateFrom }), {
+                detail: timerange ? `Time range ${timerange}` : 'All time'
             });
+            await runLoadingStep(session, 'Render Messages', async () => {
+                Components.renderMPLs(dashContent, state.iflows, {
+                    onRefresh: (f) => reloadWithFilters(f),
+                    env: state.env,
+                    filters: state.filters,
+                    additionalFilters: state.mplAdditionalFilters
+                });
+            });
+            finishLoadingSession(session, 'completed', { iflows: state.iflows.length });
         } catch (err) {
+            finishLoadingSession(session, 'failed', { reason: err.message });
+            dashContent.innerHTML = `<div class="empty-state"><span class="empty-state-icon">⚠️</span><p>${Components.escapeHtml(err.message)}</p></div>`;
+        }
+    }
+
+    async function reloadAllWithFilters({ timerange, dateFrom }) {
+        state.filters.timerange = timerange || '';
+
+        Router.replaceFilters({
+            status: state.filters.status,
+            message: state.filters.message,
+            messagetype: state.filters.messagetype,
+            mplid: state.filters.mplid,
+            timerange: state.filters.timerange,
+            additionalFilters: state.filters.additional
+        });
+
+        const session = beginLoadingSession('Refreshing Messages', {
+            host: dashContent,
+            context: { view: 'mpls-refresh-all', package: state.package }
+        });
+        try {
+            const realEnvs = state.environments
+                .filter(e => e.id !== 'ALL' && e.configured)
+                .map(e => e.id);
+
+            state.allEnvsData = await runLoadingStep(session, 'Load filtered environment summaries', () => Api.getAllSummaries(realEnvs, state.package, {
+                top: 20,
+                dateFrom: dateFrom || ''
+            }), {
+                detail: timerange ? `Time range ${timerange}` : 'All time'
+            });
+            allEnvsDataPackage = state.package;
+            allEnvsDataScope = getAllEnvsDataScope('mpls');
+
+            await runLoadingStep(session, 'Render Messages', async () => {
+                Components.renderMPLsAll(dashContent, state.allEnvsData, {
+                    onRefresh: (nextFilters) => reloadAllWithFilters(nextFilters),
+                    filters: state.filters,
+                    additionalFilters: state.mplAdditionalFilters
+                });
+            });
+            finishLoadingSession(session, 'completed', { environments: realEnvs.length });
+        } catch (err) {
+            finishLoadingSession(session, 'failed', { reason: err.message });
             dashContent.innerHTML = `<div class="empty-state"><span class="empty-state-icon">⚠️</span><p>${Components.escapeHtml(err.message)}</p></div>`;
         }
     }
@@ -619,7 +934,7 @@ const App = (() => {
                     message: currentRoute.message || '',
                     messagetype: currentRoute.messagetype || '',
                     mplid: currentRoute.mplid || '',
-                    timerange: currentRoute.timerange || '',
+                    timerange: currentRoute.timerange || getDefaultMplTimeRange(),
                     additionalFilters: currentRoute.additionalFilters || {}
                 });
             }

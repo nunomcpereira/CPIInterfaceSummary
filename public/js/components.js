@@ -195,7 +195,7 @@ const Components = (() => {
                     };
                 }
 
-                const summary = buildPackageHealth(envData.data || []);
+                const summary = envData.summary || buildPackageHealth(envData.data || []);
                 return {
                     env: env.id,
                     configured: true,
@@ -824,7 +824,7 @@ const Components = (() => {
         const urlMessage = filters.message || filters.mplid || '';
         const urlMessageType = filters.messagetype || '';
         const urlAdditionalFilters = filters.additional || {};
-        const urlTimeRange = filters.timerange || '';
+        const urlTimeRange = filters.timerange || '1d';
 
         // Build status dropdown options with selected state from URL
         const statusOptions = [
@@ -842,6 +842,7 @@ const Components = (() => {
         ).join('');
 
         const timeRangeOptions = [
+            { value: '1d', label: 'Last Day' },
             { value: '', label: 'All time' },
             { value: '5m', label: 'Last 5m' },
             { value: '1h', label: 'Last Hour' },
@@ -993,6 +994,13 @@ const Components = (() => {
             timeRangeSelect.addEventListener('change', () => {
                 applyMplFilters();
                 syncFiltersToUrl();
+                if (onRefresh) {
+                    const status = container.querySelector('#mplStatus').value;
+                    const top = parseInt(container.querySelector('#mplTop').value) || 20;
+                    const timerange = timeRangeSelect.value;
+                    const dateFrom = timeRangeToDateFrom(timerange);
+                    onRefresh({ status, top, timerange, dateFrom });
+                }
             });
         }
 
@@ -1270,6 +1278,42 @@ const Components = (() => {
 
     // ── External Parameters (Configurations) ─────
 
+    function configurationSearchMarkup(inputId) {
+        return `<div class="filters-bar">
+            <div class="filter-group" style="flex:1; min-width:260px">
+                <label for="${esc(inputId)}">Search</label>
+                <input type="text" id="${esc(inputId)}" class="search-input-dark" placeholder="Search iFlow, parameter key, or value…" style="width:100%"/>
+            </div>
+        </div>`;
+    }
+
+    function applyConfigurationSearch(container, query) {
+        const normalizedQuery = String(query || '').toLowerCase().trim();
+        const sections = Array.from(container.querySelectorAll('.iflow-section'));
+
+        sections.forEach(section => {
+            const rows = Array.from(section.querySelectorAll('[data-config-search]'));
+            let visibleRows = 0;
+
+            rows.forEach(row => {
+                const haystack = (row.dataset.configSearch || '').toLowerCase();
+                const show = !normalizedQuery || haystack.includes(normalizedQuery);
+                row.style.display = show ? '' : 'none';
+                if (show) visibleRows++;
+            });
+
+            section.style.display = visibleRows > 0 ? '' : 'none';
+        });
+    }
+
+    function wireConfigurationSearch(container, inputId) {
+        const searchInput = container.querySelector(`#${CSS.escape(inputId)}`);
+        if (!searchInput) return;
+        searchInput.addEventListener('input', () => {
+            applyConfigurationSearch(container, searchInput.value);
+        });
+    }
+
     function renderConfigurations(container, iflows) {
         const allConfigs = [];
         iflows.forEach(f => (f.configurations || []).forEach(c => allConfigs.push({ ...c, _iflow: f.name || f.id })));
@@ -1280,7 +1324,7 @@ const Components = (() => {
         }
 
         const grouped = groupBy(allConfigs, '_iflow');
-        let html = '';
+        let html = configurationSearchMarkup('configSearch');
         for (const [flowName, configs] of Object.entries(grouped)) {
             html += `<details class="iflow-section" open>
                 <summary class="dash-section-title iflow-group-title">
@@ -1291,6 +1335,7 @@ const Components = (() => {
             </details>`;
         }
         container.innerHTML = html;
+        wireConfigurationSearch(container, 'configSearch');
     }
 
     // ═════════════════════════════════════════════
@@ -1326,14 +1371,15 @@ const Components = (() => {
                 <th>Parameter Key</th><th>Value</th>
             </tr></thead><tbody>`;
         configs.forEach(c => {
+            const flow = c._iflow || '';
             const key = c.ParameterKey||c.parameterKey||c.key||'–';
             const val = c.ParameterValue||c.parameterValue||c.value||'';
             const cronDesc = describeCron(val);
             const valCell = cronDesc
                 ? `<span class="cron-desc" title="${esc(val)}">${esc(cronDesc)}</span>`
                 : `<span class="param-value">${esc(val)}</span>`;
-            html += `<tr>
-                ${showFlowCol ? `<td class="flow-name-cell">${esc(c._iflow||'')}</td>` : ''}
+            html += `<tr data-config-search="${esc([flow, key, val].join(' '))}">
+                ${showFlowCol ? `<td class="flow-name-cell">${esc(flow)}</td>` : ''}
                 <td><span class="param-key">${esc(key)}</span></td>
                 <td>${valCell}</td>
             </tr>`;
@@ -1500,7 +1546,7 @@ const Components = (() => {
 
     // ── ALL-environments MPLs ─────────────────────
 
-    function renderMPLsAll(container, allEnvsData, { filters = {}, additionalFilters = [] } = {}) {
+    function renderMPLsAll(container, allEnvsData, { onRefresh, filters = {}, additionalFilters = [] } = {}) {
         // Aggregate MPLs from all envs, tagging each with _env
         let allMpls = [];
         Object.entries(allEnvsData).forEach(([env, { data, error }]) => {
@@ -1514,6 +1560,7 @@ const Components = (() => {
         const urlMessage = filters.message || filters.mplid || '';
         const urlMessageType = filters.messagetype || '';
         const urlAdditionalFilters = filters.additional || {};
+        const urlTimeRange = filters.timerange || '1d';
 
         const statusOptions = [
             { value: '', label: 'All' },
@@ -1528,11 +1575,27 @@ const Components = (() => {
             `<option value="${esc(opt.value)}">${esc(opt.label)}</option>`
         ).join('');
 
+        const timeRangeOptions = [
+            { value: '1d', label: 'Last Day' },
+            { value: '', label: 'All time' },
+            { value: '5m', label: 'Last 5m' },
+            { value: '1h', label: 'Last Hour' },
+            { value: '1w', label: 'Last Week' },
+            { value: '1M', label: 'Last Month' }
+        ];
+        const timeRangeOptionsHtml = timeRangeOptions.map(opt =>
+            `<option value="${esc(opt.value)}"${urlTimeRange === opt.value ? ' selected' : ''}>${esc(opt.label)}</option>`
+        ).join('');
+
         let html = `
             <div class="filters-bar">
                 <div class="filter-group">
                     <label for="mplStatusAll">Status</label>
                     <select id="mplStatusAll">${statusOptionsHtml}</select>
+                </div>
+                <div class="filter-group">
+                    <label for="mplTimeRangeAll">Time range</label>
+                    <select id="mplTimeRangeAll">${timeRangeOptionsHtml}</select>
                 </div>
                 <div class="filter-group">
                     <label for="mplEnvFilter">Environment</label>
@@ -1572,6 +1635,7 @@ const Components = (() => {
             container.querySelector(`#mplFilter${CSS.escape(def.slug)}All`)
         ]));
         const statusSelect = container.querySelector('#mplStatusAll');
+        const timeRangeSelect = container.querySelector('#mplTimeRangeAll');
         const envSelect = container.querySelector('#mplEnvFilter');
 
         function applyFilters() {
@@ -1612,6 +1676,16 @@ const Components = (() => {
             if (el) el.addEventListener('input', applyFilters);
             if (el) el.addEventListener('change', applyFilters);
         });
+
+        if (timeRangeSelect) {
+            timeRangeSelect.addEventListener('change', () => {
+                if (onRefresh) {
+                    const timerange = timeRangeSelect.value;
+                    const dateFrom = timeRangeToDateFrom(timerange);
+                    onRefresh({ timerange, dateFrom });
+                }
+            });
+        }
 
         if (urlMessage || urlMessageType || Object.values(urlAdditionalFilters).some(Boolean)) {
             applyFilters();
@@ -1784,7 +1858,7 @@ const Components = (() => {
             return;
         }
 
-        let html = '';
+        let html = configurationSearchMarkup('configSearchAll');
         for (const [flowName, params] of Object.entries(byIflow)) {
             const paramCount = Object.keys(params).length;
             html += `<details class="iflow-section" open>
@@ -1803,8 +1877,12 @@ const Components = (() => {
                 const vals = envIds.map(env => envValues[env] !== undefined ? envValues[env] : null);
                 const defined = vals.filter(v => v !== null);
                 const allSame = defined.length > 0 && defined.every(v => v === defined[0]);
+                const searchableValues = envIds
+                    .map(env => envValues[env] !== undefined ? envValues[env] : '')
+                    .filter(Boolean)
+                    .join(' ');
 
-                html += `<tr class="${allSame ? '' : 'param-differs'}">`;
+                html += `<tr class="${allSame ? '' : 'param-differs'}" data-config-search="${esc([flowName, paramKey, searchableValues].join(' '))}">`;
                 html += `<td><span class="param-key">${esc(paramKey)}</span></td>`;
                 envIds.forEach(env => {
                     if (allEnvsData[env] && allEnvsData[env].error) {
@@ -1830,6 +1908,7 @@ const Components = (() => {
         }
 
         container.innerHTML = html;
+        wireConfigurationSearch(container, 'configSearchAll');
     }
 
     // ── Utility ──────────────────────────────────
@@ -1842,7 +1921,7 @@ const Components = (() => {
     function timeRangeToDateFrom(range) {
         if (!range) return '';
         const now = Date.now();
-        const offsets = { '5m': 5 * 60 * 1000, '1h': 60 * 60 * 1000, '1w': 7 * 24 * 60 * 60 * 1000, '1M': 30 * 24 * 60 * 60 * 1000 };
+        const offsets = { '5m': 5 * 60 * 1000, '1h': 60 * 60 * 1000, '1d': 24 * 60 * 60 * 1000, '1w': 7 * 24 * 60 * 60 * 1000, '1M': 30 * 24 * 60 * 60 * 1000 };
         const ms = offsets[range];
         if (!ms) return '';
         return new Date(now - ms).toISOString();

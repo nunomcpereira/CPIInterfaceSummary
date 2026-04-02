@@ -13,12 +13,36 @@ const cors = require('cors');
 const cpiApi = require('./cpiApi');
 const llmService = require('./llmService');
 const insightCache = require('./insightCache');
+const performanceLogger = require('./performanceLogger');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const DEBUG_MODE = String(process.env.MODE || '').trim().toUpperCase() === 'DEBUG';
+
+performanceLogger.configure({ enabled: DEBUG_MODE });
 
 app.use(cors());
 app.use(express.json());
+
+app.use('/api', (req, res, next) => {
+    if (!DEBUG_MODE || req.path === '/performance') {
+        return next();
+    }
+
+    const startedAt = process.hrtime.bigint();
+    res.on('finish', () => {
+        const durationMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+        void performanceLogger.logRequest({
+            method: req.method,
+            path: req.originalUrl,
+            statusCode: res.statusCode,
+            durationMs: Number(durationMs.toFixed(2)),
+            query: req.query || {}
+        });
+    });
+
+    next();
+});
 
 // ── Serve frontend ──────────────────────────────
 app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -131,6 +155,8 @@ app.get('/api/health', (_req, res) => {
     }
     res.json({
         status: 'ok',
+        debugMode: DEBUG_MODE,
+        mode: DEBUG_MODE ? 'DEBUG' : 'NORMAL',
         environments: configured,
         docsEnabled: csvRows.length > 0,
         mplAdditionalFilters: MPL_ADDITIONAL_FILTERS,
@@ -274,6 +300,23 @@ app.get('/api/:env/resolve-package/:nameOrId', validateEnv, async (req, res) => 
     }
 });
 
+// ── Lightweight package health summary ──────────
+app.get('/api/:env/package-health/:nameOrId', validateEnv, async (req, res) => {
+    try {
+        const top = parseInt(req.query.top, 10) || 20;
+        const dateFrom = req.query.dateFrom || null;
+        const { packageId, packageName } = await cpiApi.resolvePackageId(req.env, req.params.nameOrId);
+        const summary = await cpiApi.getPackageHealthSummary(req.env, packageId, {
+            mplTop: top,
+            mplDateFrom: dateFrom
+        });
+        res.json({ packageId, packageName, summary });
+    } catch (err) {
+        console.error(`[${req.env}] package health error:`, err.message);
+        res.status(502).json({ error: err.message });
+    }
+});
+
 // ── List all packages from a CPI environment ────
 app.get('/api/:env/packages', validateEnv, async (req, res) => {
     try {
@@ -399,6 +442,20 @@ app.post('/api/extract-urls', (req, res) => {
     }
 });
 
+app.post('/api/performance', async (req, res) => {
+    if (!DEBUG_MODE) {
+        return res.status(204).end();
+    }
+
+    try {
+        await performanceLogger.logClientMetrics(req.body || {});
+        res.status(204).end();
+    } catch (err) {
+        console.error('[performance] client metrics error:', err.message);
+        res.status(500).json({ error: err.message });
+    }
+});
+
 // ═════════════════════════════════════════════════
 // Individual artifact endpoints (still available)
 // ═════════════════════════════════════════════════
@@ -453,8 +510,23 @@ app.get('*', (_req, res) => {
     res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
 
+const bootstrapStartedAt = process.hrtime.bigint();
+
 loadDocsFromUrl().then(() => {
+    if (DEBUG_MODE) {
+        const durationMs = Number(process.hrtime.bigint() - bootstrapStartedAt) / 1_000_000;
+        void performanceLogger.logEvent('startup-docs-load', {
+            durationMs: Number(durationMs.toFixed(2)),
+            docsRows: csvRows.length
+        });
+    }
     app.listen(PORT, () => {
+        if (DEBUG_MODE) {
+            void performanceLogger.logEvent('startup-server-listening', {
+                port: PORT,
+                logFilePath: performanceLogger.getLogFilePath()
+            });
+        }
         console.log(`\n  🚀  CPI Interface Summary running at  http://localhost:${PORT}\n`);
     });
 });
