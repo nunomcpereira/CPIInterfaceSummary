@@ -249,4 +249,4 @@ For backend changes, restart the server after editing files in `server/`.
 
 ## License
 
-Internal use.
+MIT
