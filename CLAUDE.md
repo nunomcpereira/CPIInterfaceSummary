@@ -6,10 +6,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 npm install   # Install dependencies
-npm start     # Start Express server on port 3000 (default)
+npm start     # Start Express server (port 50900 by default)
+npm test      # Run API tests (node --test test/api/*.test.js)
+npm run test:ui  # Run Playwright UI tests (test/ui), auto-starts server on port 3900
 ```
 
-No build step, test framework, or linter is configured. Frontend changes (in `public/`) take effect immediately; backend changes (in `server/`) require a server restart.
+No build step or linter is configured. Frontend changes (in `public/`) take effect immediately; backend changes (in `server/`) require a server restart.
+
+`server/index.js` exports `{ app, start, loadDocsFromUrl }` and only auto-starts when run directly (`require.main === module`), so tests/tools can `require()` it without binding the port.
+
+### Docker
+
+`Dockerfile` + `docker-compose.yml` build a production image (Node 20-alpine, multi-stage). The app listens on port 50900 inside the container; `insight_cache.db`/`insight_cache.json` are mounted from `./data`.
 
 ## Architecture
 
@@ -30,7 +38,7 @@ Browser SPA (public/)
 
 - **`index.js`**: Entry point. Defines all Express routes (`/api/environments`, `/api/packages`, `/api/:env/package/*`, `/api/llm/*`), loads `docsAndTags.csv` for MID→package mapping, validates env config.
 - **`cpiApi.js`**: SAP CPI OData client. Handles OAuth2 client-credentials token fetching (with server-side caching), and exposes functions to fetch packages, iFlows, runtime artifacts, configurations, and Message Processing Logs (MPLs).
-- **`llmService.js`**: Calls a local OpenAI-compatible LLM API to generate failure insights from MPL error messages. Also parses URL and `sap-client` from external parameters.
+- **`llmService.js`**: Calls a local OpenAI-compatible LLM API (or OpenAI itself) to generate failure insights from MPL error messages. Also parses URL and `sap-client` from external parameters. Redacts secrets (tokens, keys, passwords) before writing to `llm.log` (0600 permissions).
 - **`insightCache.js`**: Caches LLM responses. Uses SQLite (`better-sqlite3`) with a JSON file fallback. Deduplicates by SHA-256 hashing of normalized error text (GUIDs/timestamps stripped).
 
 ### Frontend (`public/`)
@@ -63,6 +71,8 @@ Copy `.env.example` to `.env`. Each CPI environment needs four variables:
 ```
 
 Optional LLM config: `LLM_API_BASE`, `LLM_MODEL`, `LLM_API_KEY`.
+
+Other options: `PORT` (default 50900), `MODE=DEBUG` (verbose debug logging), `SUMMARY_CONCURRENCY` (max concurrent CPI API calls when building package summaries, default 3).
 
 ### Data files
 

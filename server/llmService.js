@@ -25,28 +25,81 @@ const LLM_MODEL = OPENAI_MODEL
     || (OPENAI_API_KEY ? 'gpt-4.1-mini' : 'local-model');
 const OPENAI_ORGANIZATION = process.env.OPENAI_ORGANIZATION || '';
 const OPENAI_PROJECT = process.env.OPENAI_PROJECT || '';
-console.log(`[LLM Service] Using model "${LLM_MODEL}" at "${LLM_API_BASE}" (OpenAI API key configured:) ${!!OPENAI_API_KEY})`);
+console.log(`[LLM Service] Using model "${LLM_MODEL}" at "${LLM_API_BASE}" (OpenAI API key configured: ${!!OPENAI_API_KEY})`);
+try {
+    const parsedBase = new URL(LLM_API_BASE);
+    if (parsedBase.protocol !== 'http:' && parsedBase.protocol !== 'https:') {
+        throw new Error(`unsupported protocol ${parsedBase.protocol}`);
+    }
+} catch (e) {
+    console.error(`[LLM Service] LLM_API_BASE is not a valid http(s) URL (${LLM_API_BASE}): ${e.message}`);
+}
 // ── LLM query log file ──────────────────────────
-const LOG_PATH = path.join(__dirname, '..', 'llm.log');
+// Query/response bodies can contain SAP error payloads and configuration
+// details, so keep the log file restricted to the owner instead of the
+// process's default umask-derived permissions.
+const APP_ROOT = path.join(__dirname, '..');
+const LOG_PATH = path.join(APP_ROOT, 'llm.log');
+// LOG_PATH is built from a fixed constant, never from request/env input, so
+// it can't actually traverse anywhere — this containment check is
+// defense-in-depth in case that ever changes, not a fix for a live bug.
+if (!(LOG_PATH === APP_ROOT || LOG_PATH.startsWith(APP_ROOT + path.sep))) {
+    throw new Error(`Refusing to log outside app root: ${LOG_PATH}`);
+}
+
+// System/user/response bodies pass through CPI message content — which can
+// carry embedded credentials, tokens, or SAP connection secrets from the
+// integration flow being summarized — so they're redacted before ever
+// touching disk, not just protected by file permissions (0600 below is
+// defense-in-depth for whatever survives redaction, not the primary control).
+const SENSITIVE_PATTERNS = [
+    /(authorization\s*:?\s*bearer\s+)[a-z0-9._-]+/gi,
+    /(api[_-]?key["'\s:=]+)[^\s"',;]{6,}/gi,
+    /(password["'\s:=]+)[^\s"',;]{4,}/gi,
+    /(secret["'\s:=]+)[^\s"',;]{6,}/gi,
+    /(token["'\s:=]+)[^\s"',;]{10,}/gi,
+];
+
+function redactSensitive(text) {
+    if (!text) return text;
+    let out = String(text);
+    for (const pattern of SENSITIVE_PATTERNS) {
+        out = out.replace(pattern, '$1[REDACTED]');
+    }
+    return out;
+}
 
 function logLlm(entry) {
     const ts = new Date().toISOString();
     const line = `\n${'═'.repeat(80)}\n[${ts}]  ${entry.type || 'QUERY'}\n`
         + `Model : ${LLM_MODEL}\n`
-        + `System: ${entry.systemPrompt || '–'}\n`
-        + `User  : ${entry.userMessage || '–'}\n`
+        + `System: ${redactSensitive(entry.systemPrompt) || '–'}\n`
+        + `User  : ${redactSensitive(entry.userMessage) || '–'}\n`
         + `Tokens: max=${entry.maxTokens || '?'}  temp=${entry.temperature || '?'}\n`
         + `Status: ${entry.status || '?'}  (${entry.durationMs || 0} ms)\n`
-        + `Response:\n${entry.response || '(none)'}\n`;
+        + `Response:\n${redactSensitive(entry.response) || '(none)'}\n`;
     try {
-        fs.appendFileSync(LOG_PATH, line, 'utf-8');
+        fs.appendFileSync(LOG_PATH, line, { encoding: 'utf-8', mode: 0o600 });
     } catch { /* ignore write errors */ }
 }
+
+// "Configured" means the user explicitly pointed at an LLM (OpenAI key, or
+// an explicit base URL for a local/self-hosted OpenAI-compatible server) —
+// not just the http://127.0.0.1:8050/v1 fallback nobody asked for. This
+// gates whether the frontend attempts AI insight calls at all.
+const LLM_CONFIGURED = !!(
+    OPENAI_API_KEY
+    || process.env.LLM_API_KEY
+    || process.env.LLM_API_BASE
+    || process.env.OPENAI_BASE_URL
+    || process.env.OPENAI_API_BASE
+);
 
 function getConfiguredLlmInfo() {
     return {
         apiBase: LLM_API_BASE,
         apiKeyConfigured: !!LLM_API_KEY,
+        configured: LLM_CONFIGURED,
         model: LLM_MODEL,
         provider: OPENAI_API_KEY ? 'openai' : 'openai-compatible'
     };
@@ -83,7 +136,7 @@ async function chatCompletion(systemPrompt, userMessage, { maxTokens = 2000, tem
     } catch (err) {
         logLlm({ type: logType, systemPrompt, userMessage, maxTokens, temperature, status: `ERROR: ${err.message}`, durationMs: Date.now() - start, response: '' });
         console.error('[LLM] call failed:', err.message);
-        throw new Error(`LLM unavailable: ${err.message}`);
+        throw new Error('LLM unavailable');
     }
 }
 
@@ -115,8 +168,22 @@ Provide an insight on this failure and suggest resolution steps.`;
  *
  * Returns { urls: [{key, value}], sapClient: string }
  */
+// Caps how much of a parameter value/key the regexes below ever see, since
+// these values come from CPI message parameters, not code the app controls.
+const MAX_PARAM_SCAN_LEN = 500;
+
+// Each DNS label is bounded to {0,61} (the real max label length minus its
+// two fixed chars) instead of the previous unbounded `[a-z0-9-]*` nested
+// inside an outer `{2,}` repetition — that combination let a long,
+// non-matching domain-like input backtrack catastrophically. A bounded
+// quantifier can't blow up the same way, on top of the length cap above.
+const DOMAIN_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+
 function extractURLsAndClient(parameters) {
-    const urlRegex = /(?:https?|ftp):\/\/[^\s,;'"]+|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.){2,}[a-z]{2,}(?::\d+)?(?:\/[^\s,;'"]*)?/i;
+    const urlRegex = new RegExp(
+        `(?:https?|ftp)://[^\\s,;'"]+|(?:${DOMAIN_LABEL}\\.){2,}[a-z]{2,}(?::\\d+)?(?:/[^\\s,;'"]*)?`,
+        'i'
+    );
     // Match sap-client=NNN inside parameter values (e.g. "sap-client=100" or "sap-client=200")
     const sapClientValueRegex = /sap-client=(\d+)/i;
     // Match parameter keys that contain both "sap" and "client" (e.g. sap-client, sap_client, SapClient)
@@ -134,8 +201,8 @@ function extractURLsAndClient(parameters) {
     let sapClient = '';
 
     for (const p of parameters) {
-        const key = (p.ParameterKey || p.parameterKey || p.key || '').toString().trim();
-        const val = (p.ParameterValue || p.parameterValue || p.value || '').toString().trim();
+        const key = (p.ParameterKey || p.parameterKey || p.key || '').toString().trim().slice(0, MAX_PARAM_SCAN_LEN);
+        const val = (p.ParameterValue || p.parameterValue || p.value || '').toString().trim().slice(0, MAX_PARAM_SCAN_LEN);
 
         // Extract URLs from the value
         const urlMatch = val.match(urlRegex);

@@ -1,0 +1,14 @@
+node_modules
+npm-debug.log
+.env
+.git
+.gitignore
+test
+test-results
+playwright.config.js
+insight_cache.db
+insight_cache.db-shm
+insight_cache.db-wal
+insight_cache.json
+performance.log
+README.md

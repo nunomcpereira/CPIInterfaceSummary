@@ -595,10 +595,11 @@ const Components = (() => {
                     const guid = row.dataset.guid;
                     // Store the guid to auto-expand after the MPLs tab renders
                     sessionStorage.setItem('expandGuid', guid);
+                    const currentRoute = Router.parse();
                     Router.navigate({
-                        package: Router.parse().package,
-                        mid: Router.parse().mid,
-                        env: Router.parse().env,
+                        package: currentRoute.package,
+                        mid: currentRoute.mid,
+                        env: currentRoute.env,
                         section: 'mpls'
                     });
                 });
@@ -656,19 +657,15 @@ const Components = (() => {
 
         // Subscriber iFlows: derive from FER_EnabledSubscribers list
         if (nameLower.includes('subscribe')) {
+            // The second condition here (nameUpper.includes(sub)) already
+            // subsumes the old second pass, which re-checked the same thing
+            // gated by sub.length >= 3 — since it never matched anything this
+            // first loop hadn't already matched, it was dead code.
             let isActive = false;
             for (const sub of enabledSubscribers.names) {
                 if (nameUpper.includes(sub) || sub.includes(nameUpper)) {
                     isActive = true;
                     break;
-                }
-            }
-            if (!isActive) {
-                for (const sub of enabledSubscribers.names) {
-                    if (sub.length >= 3 && nameUpper.includes(sub)) {
-                        isActive = true;
-                        break;
-                    }
                 }
             }
             if (isActive) {
@@ -813,7 +810,7 @@ const Components = (() => {
 
     // ── Messages (MPLs) ──────────────────────────
 
-    function renderMPLs(container, iflows, { onRefresh, env, filters = {}, additionalFilters = [] }) {
+    function renderMPLs(container, iflows, { onRefresh, env, filters = {}, additionalFilters = [], showAiInsights = false }) {
         let allMpls = [];
         iflows.forEach(f => (f.mpls || []).forEach(m => allMpls.push({ ...m, _iflow: f.name || f.id })));
         allMpls.sort((a, b) => cmpDate(b.logStart, a.logStart));
@@ -907,7 +904,7 @@ const Components = (() => {
         }
 
         // Expand/collapse handlers
-        wireExpandableRows(container, env);
+        wireExpandableRows(container, env, showAiInsights);
 
         // ── Client-side filters: MPL ID, Message Type, configured headers, Time range ──
         const filterGuid = container.querySelector('#mplFilterGuid');
@@ -1136,7 +1133,7 @@ const Components = (() => {
     }
 
     /** Wire click handlers on expandable MPL rows */
-    function wireExpandableRows(container, env) {
+    function wireExpandableRows(container, env, showAiInsights = false) {
         // Share buttons — copy a deep-link URL for the specific message
         container.querySelectorAll('.mpl-share-btn').forEach(btn => {
             btn.addEventListener('click', async e => {
@@ -1228,9 +1225,10 @@ const Components = (() => {
                         dhtml = `<span style="color:var(--color-text-light)">No additional details available.</span>`;
                     }
 
-                    // AI Insight — auto-trigger for failures (even without explicit error text)
+                    // AI Insight — auto-trigger for failures (even without explicit error text),
+                    // only when the server has an LLM configured.
                     const mplStatus = (row.dataset.status || '').toUpperCase();
-                    if (mplStatus === 'FAILED' || mplStatus === 'ESCALATED') {
+                    if (showAiInsights && (mplStatus === 'FAILED' || mplStatus === 'ESCALATED')) {
                         dhtml += `<div class="detail-section ai-insight-section" id="ai-insight-${esc(guid)}">
                             <div class="ai-insight-card" style="border-left-color:var(--color-text-light)">
                                 <div class="ai-insight-header">🤖 AI Insight</div>
@@ -1242,7 +1240,7 @@ const Components = (() => {
                     contentDiv.innerHTML = dhtml;
 
                     // Auto-fetch AI insight for failures
-                    if (mplStatus === 'FAILED' || mplStatus === 'ESCALATED') {
+                    if (showAiInsights && (mplStatus === 'FAILED' || mplStatus === 'ESCALATED')) {
                         const aiErrorText = errMsg || `Message ${mplStatus} with no detailed error text available.`;
                         (async () => {
                             const section = document.getElementById(`ai-insight-${guid}`);
@@ -1546,7 +1544,7 @@ const Components = (() => {
 
     // ── ALL-environments MPLs ─────────────────────
 
-    function renderMPLsAll(container, allEnvsData, { onRefresh, filters = {}, additionalFilters = [] } = {}) {
+    function renderMPLsAll(container, allEnvsData, { onRefresh, filters = {}, additionalFilters = [], showAiInsights = false } = {}) {
         // Aggregate MPLs from all envs, tagging each with _env
         let allMpls = [];
         Object.entries(allEnvsData).forEach(([env, { data, error }]) => {
@@ -1625,7 +1623,7 @@ const Components = (() => {
 
         container.innerHTML = html;
 
-        wireExpandableRows(container, null);
+        wireExpandableRows(container, null, showAiInsights);
 
         // Client-side filters
         const filterGuid = container.querySelector('#mplFilterGuidAll');

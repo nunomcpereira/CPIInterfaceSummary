@@ -1,0 +1,11 @@
+services:
+  app:
+    build: .
+    ports:
+      - "50900:50900"
+    env_file:
+      - .env
+    volumes:
+      - ./data/insight_cache.db:/app/insight_cache.db
+      - ./data/insight_cache.json:/app/insight_cache.json
+    restart: unless-stopped

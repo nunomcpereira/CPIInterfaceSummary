@@ -90,7 +90,8 @@ const UI_CONFIG = {
     showPackageEnvironmentOverviewHealth: parseOptionalBoolean(process.env.SHOW_PACKAGE_ENVIRONMENT_OVERVIEW_HEALTH, true),
     showMplsSection: parseOptionalBoolean(process.env.SHOW_MPLS_SECTION, true),
     showConfigurationsSection: parseOptionalBoolean(process.env.SHOW_CONFIGURATIONS_SECTION, true),
-    showUrlsSection: parseOptionalBoolean(process.env.SHOW_URLS_SECTION, true)
+    showUrlsSection: parseOptionalBoolean(process.env.SHOW_URLS_SECTION, true),
+    showAiInsights: llmService.getConfiguredLlmInfo().configured
 };
 
 function validateEnv(req, res, next) {
@@ -100,6 +101,14 @@ function validateEnv(req, res, next) {
     }
     req.env = env;
     next();
+}
+
+// Logs the full error server-side but sends a generic message to the
+// client, so internal details (hosts, stack traces, upstream error bodies)
+// don't leak into browser-visible responses.
+function sendError(res, statusCode, logPrefix, err, genericMessage) {
+    console.error(logPrefix, err.message);
+    res.status(statusCode).json({ error: genericMessage });
 }
 
 // ═════════════════════════════════════════════════
@@ -121,22 +130,42 @@ async function loadDocsFromUrl() {
         console.log('  ℹ️  DOCS_AND_TAGS_URL not set — MID resolution and technical documentation are disabled');
         return;
     }
+    let parsedUrl;
     try {
-        const res = await fetch(url);
+        parsedUrl = new URL(url);
+    } catch {
+        console.error(`  ✗ DOCS_AND_TAGS_URL is not a valid URL: ${url}`);
+        return;
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        console.error(`  ✗ DOCS_AND_TAGS_URL must use http(s), got: ${parsedUrl.protocol}`);
+        return;
+    }
+    try {
+        const res = await fetch(parsedUrl);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const raw = await res.text();
         const lines = raw.split(/\r?\n/).filter(l => l.trim());
         if (lines.length < 2) return;
+
+        // Bound the response before parsing: an unexpectedly huge or
+        // malformed CSV (compromised URL, wrong file served, etc.) should
+        // degrade gracefully rather than blow up memory or produce
+        // thousands of garbage rows.
+        const MAX_CSV_ROWS = 20_000;
+        const MAX_FIELD_LEN = 2000;
+        const trimField = (v) => (v || '').slice(0, MAX_FIELD_LEN);
+
         // Header: "Package Name";"Globe ID";"Globe Ref";"QDocs Link";"MID references";"JIRA references"
-        csvRows = lines.slice(1).map(line => {
+        csvRows = lines.slice(1, 1 + MAX_CSV_ROWS).map(line => {
             const cols = line.split(';').map(c => c.replace(/^"|"$/g, '').trim());
             return {
-                packageName: cols[0] || '',
-                globeId: cols[1] || '',
-                globeRef: cols[2] || '',
-                qDocsLink: cols[3] || '',
-                midReferences: cols[4] || '',
-                jiraReferences: cols[5] || ''
+                packageName: trimField(cols[0]),
+                globeId: trimField(cols[1]),
+                globeRef: trimField(cols[2]),
+                qDocsLink: trimField(cols[3]),
+                midReferences: trimField(cols[4]),
+                jiraReferences: trimField(cols[5])
             };
         });
         console.log(`  📄  Loaded ${csvRows.length} rows from ${url}`);
@@ -396,6 +425,9 @@ app.get('/api/:env/mpl-detail/:messageGuid', validateEnv, async (req, res) => {
 // ── AI insight for a failed MPL (with cache) ────
 app.post('/api/llm/mpl-insight', async (req, res) => {
     try {
+        if (!UI_CONFIG.showAiInsights) {
+            return res.status(503).json({ error: 'AI insights are not configured on this server' });
+        }
         const { errorMessage, iflowName, status, messageGuid } = req.body;
         if (!errorMessage) {
             return res.status(400).json({ error: 'errorMessage is required' });
@@ -417,8 +449,7 @@ app.post('/api/llm/mpl-insight', async (req, res) => {
 
         res.json({ insight, cached: false });
     } catch (err) {
-        console.error('[LLM] mpl-insight error:', err.message);
-        res.status(502).json({ error: err.message });
+        sendError(res, 502, '[LLM] mpl-insight error:', err, 'Failed to generate insight');
     }
 });
 
@@ -437,8 +468,7 @@ app.post('/api/extract-urls', (req, res) => {
         const result = llmService.extractURLsAndClient(parameters);
         res.json(result);
     } catch (err) {
-        console.error('extract-urls error:', err.message);
-        res.status(500).json({ error: err.message });
+        sendError(res, 500, 'extract-urls error:', err, 'Failed to extract URLs');
     }
 });
 
@@ -451,8 +481,7 @@ app.post('/api/performance', async (req, res) => {
         await performanceLogger.logClientMetrics(req.body || {});
         res.status(204).end();
     } catch (err) {
-        console.error('[performance] client metrics error:', err.message);
-        res.status(500).json({ error: err.message });
+        sendError(res, 500, '[performance] client metrics error:', err, 'Failed to log metrics');
     }
 });
 
@@ -465,8 +494,7 @@ app.get('/api/:env/iflow/:iflowId', validateEnv, async (req, res) => {
         const data = await cpiApi.getIntegrationFlowById(req.env, req.params.iflowId);
         res.json(data);
     } catch (err) {
-        console.error(`[${req.env}] iflow error:`, err.message);
-        res.status(502).json({ error: err.message });
+        sendError(res, 502, `[${req.env}] iflow error:`, err, 'Failed to fetch iFlow');
     }
 });
 
@@ -475,8 +503,7 @@ app.get('/api/:env/runtime/:artifactId', validateEnv, async (req, res) => {
         const data = await cpiApi.getRuntimeArtifact(req.env, req.params.artifactId);
         res.json(data);
     } catch (err) {
-        console.error(`[${req.env}] runtime error:`, err.message);
-        res.status(502).json({ error: err.message });
+        sendError(res, 502, `[${req.env}] runtime error:`, err, 'Failed to fetch runtime artifact');
     }
 });
 
@@ -485,8 +512,7 @@ app.get('/api/:env/configurations/:artifactId', validateEnv, async (req, res) =>
         const data = await cpiApi.getConfigurations(req.env, req.params.artifactId);
         res.json(data);
     } catch (err) {
-        console.error(`[${req.env}] configurations error:`, err.message);
-        res.status(502).json({ error: err.message });
+        sendError(res, 502, `[${req.env}] configurations error:`, err, 'Failed to fetch configurations');
     }
 });
 
@@ -500,8 +526,7 @@ app.get('/api/:env/mpls/:iflowId', validateEnv, async (req, res) => {
         insightCache.saveMpls(req.env, data);
         res.json(data);
     } catch (err) {
-        console.error(`[${req.env}] mpls error:`, err.message);
-        res.status(502).json({ error: err.message });
+        sendError(res, 502, `[${req.env}] mpls error:`, err, 'Failed to fetch message processing logs');
     }
 });
 
@@ -512,21 +537,29 @@ app.get('*', (_req, res) => {
 
 const bootstrapStartedAt = process.hrtime.bigint();
 
-loadDocsFromUrl().then(() => {
-    if (DEBUG_MODE) {
-        const durationMs = Number(process.hrtime.bigint() - bootstrapStartedAt) / 1_000_000;
-        void performanceLogger.logEvent('startup-docs-load', {
-            durationMs: Number(durationMs.toFixed(2)),
-            docsRows: csvRows.length
-        });
-    }
-    app.listen(PORT, () => {
+function start() {
+    return loadDocsFromUrl().then(() => {
         if (DEBUG_MODE) {
-            void performanceLogger.logEvent('startup-server-listening', {
-                port: PORT,
-                logFilePath: performanceLogger.getLogFilePath()
+            const durationMs = Number(process.hrtime.bigint() - bootstrapStartedAt) / 1_000_000;
+            void performanceLogger.logEvent('startup-docs-load', {
+                durationMs: Number(durationMs.toFixed(2)),
+                docsRows: csvRows.length
             });
         }
-        console.log(`\n  🚀  CPI Interface Summary running at  http://localhost:${PORT}\n`);
+        return app.listen(PORT, () => {
+            if (DEBUG_MODE) {
+                void performanceLogger.logEvent('startup-server-listening', {
+                    port: PORT,
+                    logFilePath: performanceLogger.getLogFilePath()
+                });
+            }
+            console.log(`\n  🚀  CPI Interface Summary running at  http://localhost:${PORT}\n`);
+        });
     });
-});
+}
+
+if (require.main === module) {
+    start();
+}
+
+module.exports = { app, start, loadDocsFromUrl };

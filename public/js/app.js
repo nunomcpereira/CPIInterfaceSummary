@@ -60,7 +60,8 @@ const App = (() => {
             showPackageEnvironmentOverviewHealth: true,
             showMplsSection: true,
             showConfigurationsSection: true,
-            showUrlsSection: true
+            showUrlsSection: true,
+            showAiInsights: false
         },
         // Filter state (from URL)
         filters: {
@@ -723,7 +724,8 @@ const App = (() => {
                 Components.renderMPLsAll(dashContent, state.allEnvsData, {
                     onRefresh: (filters) => reloadAllWithFilters(filters),
                     filters: state.filters,
-                    additionalFilters: state.mplAdditionalFilters
+                    additionalFilters: state.mplAdditionalFilters,
+                    showAiInsights: state.uiConfig.showAiInsights
                 });
                 break;
             case 'overview':
@@ -747,7 +749,8 @@ const App = (() => {
                     onRefresh: (filters) => reloadWithFilters(filters),
                     env: state.env,
                     filters: state.filters,
-                    additionalFilters: state.mplAdditionalFilters
+                    additionalFilters: state.mplAdditionalFilters,
+                    showAiInsights: state.uiConfig.showAiInsights
                 });
                 break;
             case 'configurations':
@@ -854,7 +857,8 @@ const App = (() => {
                     onRefresh: (f) => reloadWithFilters(f),
                     env: state.env,
                     filters: state.filters,
-                    additionalFilters: state.mplAdditionalFilters
+                    additionalFilters: state.mplAdditionalFilters,
+                    showAiInsights: state.uiConfig.showAiInsights
                 });
             });
             finishLoadingSession(session, 'completed', { iflows: state.iflows.length });
@@ -898,7 +902,8 @@ const App = (() => {
                 Components.renderMPLsAll(dashContent, state.allEnvsData, {
                     onRefresh: (nextFilters) => reloadAllWithFilters(nextFilters),
                     filters: state.filters,
-                    additionalFilters: state.mplAdditionalFilters
+                    additionalFilters: state.mplAdditionalFilters,
+                    showAiInsights: state.uiConfig.showAiInsights
                 });
             });
             finishLoadingSession(session, 'completed', { environments: realEnvs.length });
