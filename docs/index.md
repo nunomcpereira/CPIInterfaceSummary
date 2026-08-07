@@ -171,6 +171,22 @@ The app listens on **`PORT`** from your `.env` — `.env.example` ships with `PO
 
 For local frontend iteration, edit files under `public/` and just refresh the browser — no build step or restart needed. Backend changes under `server/` require restarting `npm start`.
 
+### Alternative: run with Docker
+
+Instead of `npm install` / `npm start`, you can build and run the app in a container:
+
+```bash
+docker compose up --build
+```
+
+This builds the image from the included `Dockerfile` (Node 20-alpine, multi-stage) and starts it via `docker-compose.yml`, which:
+
+- Loads your `.env` file (same one from step 2 — create it before running this)
+- Exposes the app on **http://localhost:50900**
+- Mounts `./data/insight_cache.db` and `./data/insight_cache.json` from the host, so the LLM insight cache survives container restarts
+
+Use `docker compose up --build -d` to run it in the background, and `docker compose down` to stop it.
+
 ## Architecture
 
 ```
