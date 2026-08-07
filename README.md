@@ -1,8 +1,3 @@
----
-title: CPI Interface Summary
-layout: default
----
-
 # CPI Interface Summary
 
 A web dashboard for monitoring SAP Cloud Integration (CPI) interfaces across multiple environments.
