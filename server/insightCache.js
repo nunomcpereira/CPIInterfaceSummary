@@ -14,7 +14,9 @@ const path   = require('path');
 const fs     = require('fs');
 const { logSafe } = require('./logSafe');
 
-const DB_PATH = path.join(__dirname, '..', 'insight_cache.db');
+// INSIGHT_CACHE_DIR lets tests (or deployments) keep the cache elsewhere; default is the app root.
+const CACHE_DIR = process.env.INSIGHT_CACHE_DIR || path.join(__dirname, '..');
+const DB_PATH = path.join(CACHE_DIR, 'insight_cache.db');
 
 // ── Normalisation ────────────────────────────────
 // The goal is to collapse error messages that only differ by runtime-unique
@@ -112,7 +114,7 @@ function initSqlite() {
 // JSON file fallback
 // ═══════════════════════════════════════════════════
 
-const JSON_PATH = path.join(__dirname, '..', 'insight_cache.json');
+const JSON_PATH = path.join(CACHE_DIR, 'insight_cache.json');
 let jsonCache = null;
 
 function initJson() {

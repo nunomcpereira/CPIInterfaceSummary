@@ -23,6 +23,7 @@ const cpiApi = require('./cpiApi');
 const llmService = require('./llmService');
 const insightCache = require('./insightCache');
 const { logSafe } = require('./logSafe');
+const attachmentInsights = require('./attachmentInsights');
 const performanceLogger = require('./performanceLogger');
 
 const app = express();
@@ -134,6 +135,31 @@ function validateEnv(req, res, next) {
     req.env = env;
     next();
 }
+
+/**
+ * Read optional dateFrom/dateTo query params. Both must parse as dates and
+ * dateFrom must not be after dateTo. Returns { dateFrom, dateTo } (ISO or null)
+ * or { error } for a 400 response.
+ */
+function readDateRange(query) {
+    const out = { dateFrom: null, dateTo: null };
+    for (const key of ['dateFrom', 'dateTo']) {
+        const raw = query[key];
+        if (raw === undefined || raw === '') continue;
+        const ms = new Date(String(raw)).getTime();
+        if (typeof raw !== 'string' || !Number.isFinite(ms)) {
+            return { error: `${key} must be a valid ISO date` };
+        }
+        out[key] = new Date(ms).toISOString();
+    }
+    if (out.dateFrom && out.dateTo && out.dateFrom > out.dateTo) {
+        return { error: 'dateFrom must be before dateTo' };
+    }
+    return out;
+}
+
+// CPI message GUIDs are base64url-ish ids (e.g. AGm4-0bcyjo-_gMq…).
+const MESSAGE_GUID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 // Logs the full error server-side but sends a generic message to the
 // client, so internal details (hosts, stack traces, upstream error bodies)
@@ -409,8 +435,14 @@ app.get('/api/:env/package/:packageId/summary', validateEnv, async (req, res) =>
     try {
         const top = parseInt(req.query.top) || 20;
         const status = req.query.status || null;
-        const dateFrom = req.query.dateFrom || null;
-        const data = await cpiApi.getPackageSummary(req.env, req.params.packageId, { mplTop: top, mplStatus: status, mplDateFrom: dateFrom });
+        const range = readDateRange(req.query);
+        if (range.error) return res.status(400).json({ error: range.error });
+        const data = await cpiApi.getPackageSummary(req.env, req.params.packageId, {
+            mplTop: top,
+            mplStatus: status,
+            mplDateFrom: range.dateFrom,
+            mplDateTo: range.dateTo
+        });
         // Persist all MPLs from every iFlow in the summary
         for (const iflow of data) {
             if (iflow.mpls && iflow.mpls.length) {
@@ -453,26 +485,43 @@ app.post('/api/llm/mpl-insight', async (req, res) => {
         if (!UI_CONFIG.showAiInsights) {
             return res.status(503).json({ error: 'AI insights are not configured on this server' });
         }
-        const { errorMessage, iflowName, status, messageGuid } = req.body;
+        const { errorMessage, iflowName, status, messageGuid, env } = req.body;
         if (!errorMessage) {
             return res.status(400).json({ error: 'errorMessage is required' });
         }
 
-        // 1. Check cache first
-        const cached = insightCache.get(errorMessage, iflowName);
-        if (cached) {
-            if (messageGuid) insightCache.saveMplInsight(messageGuid, cached.insight);
-            return res.json({ insight: cached.insight, cached: true });
+        // 1. Troubleshooting context from the MPL's attachments (server-side only;
+        //    raw attachment content never leaves attachmentInsights.js).
+        let attachmentContext = '';
+        let attachments = null;
+        const envId = typeof env === 'string' ? env.toUpperCase() : '';
+        if (ENVIRONMENTS.includes(envId) && typeof messageGuid === 'string' && MESSAGE_GUID_RE.test(messageGuid)) {
+            const collected = await attachmentInsights.collectForMessage(envId, messageGuid);
+            attachmentContext = collected.context;
+            attachments = collected.stats; // counts only
+            // Debug report goes to llm.log only (no-op unless LLM_LOG_ATTACHMENT_DETAILS=true).
+            llmService.logAttachmentReport({ env: envId, messageGuid, iflowName, report: collected.report });
         }
 
-        // 2. Call LLM
-        const insight = await llmService.getMplFailureInsight(errorMessage, { iflowName, status });
+        // The cache key covers the attachment findings too, so the same error
+        // with different attachment evidence gets its own insight.
+        const cacheText = attachmentContext ? `${errorMessage}\n\n[attachments]\n${attachmentContext}` : errorMessage;
 
-        // 3. Store in insight cache and on the MPL record
-        insightCache.set(errorMessage, iflowName, insight, llmService.getConfiguredLlmInfo().model);
+        // 2. Check cache first
+        const cached = insightCache.get(cacheText, iflowName);
+        if (cached) {
+            if (messageGuid) insightCache.saveMplInsight(messageGuid, cached.insight);
+            return res.json({ insight: cached.insight, cached: true, attachments });
+        }
+
+        // 3. Call LLM
+        const insight = await llmService.getMplFailureInsight(errorMessage, { iflowName, status, attachmentContext });
+
+        // 4. Store in insight cache and on the MPL record
+        insightCache.set(cacheText, iflowName, insight, llmService.getConfiguredLlmInfo().model);
         if (messageGuid) insightCache.saveMplInsight(messageGuid, insight);
 
-        res.json({ insight, cached: false });
+        res.json({ insight, cached: false, attachments });
     } catch (err) {
         sendError(res, 502, '[LLM] mpl-insight error:', err, 'Failed to generate insight');
     }
@@ -545,9 +594,9 @@ app.get('/api/:env/mpls/:iflowId', validateEnv, async (req, res) => {
     try {
         const top = parseInt(req.query.top) || 20;
         const status = req.query.status || null;
-        const dateFrom = req.query.dateFrom || null;
-        const dateTo = req.query.dateTo || null;
-        const data = await cpiApi.getMessageProcessingLogs(req.env, req.params.iflowId, { top, status, dateFrom, dateTo });
+        const range = readDateRange(req.query);
+        if (range.error) return res.status(400).json({ error: range.error });
+        const data = await cpiApi.getMessageProcessingLogs(req.env, req.params.iflowId, { top, status, dateFrom: range.dateFrom, dateTo: range.dateTo });
         insightCache.saveMpls(req.env, data);
         res.json(data);
     } catch (err) {

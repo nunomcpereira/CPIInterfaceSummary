@@ -80,7 +80,9 @@ function buildSummaryCacheKey(env, packageId, options = {}) {
         mode: options.mode || 'summary',
         mplTop: options.mplTop || 20,
         mplStatus: options.mplStatus || '',
-        mplDateFrom: normalizeDateKey(options.mplDateFrom),
+        // A custom range (dateTo set) is keyed exactly; rolling ranges are bucketed.
+        mplDateFrom: options.mplDateTo ? String(options.mplDateFrom || '') : normalizeDateKey(options.mplDateFrom),
+        mplDateTo: options.mplDateTo ? String(options.mplDateTo) : '',
         includeConfigurations: options.includeConfigurations !== false
     });
 }
@@ -158,7 +160,8 @@ async function enrichPackageIflows(env, iflows, {
     includeConfigurations = true,
     mplTop = 20,
     mplStatus = null,
-    mplDateFrom = null
+    mplDateFrom = null,
+    mplDateTo = null
 } = {}) {
     return asyncMapLimit(iflows, SUMMARY_CONCURRENCY, async (iflow) => {
         const runtimePromise = getRuntimeArtifact(env, iflow.id);
@@ -168,7 +171,8 @@ async function enrichPackageIflows(env, iflows, {
         const mplPromise = getMessageProcessingLogs(env, iflow.id, {
             top: mplTop,
             status: mplStatus,
-            dateFrom: mplDateFrom
+            dateFrom: mplDateFrom,
+            dateTo: mplDateTo
         });
 
         const [runtime, configurations, mpls] = await Promise.allSettled([
@@ -277,12 +281,13 @@ async function getPackageIflows(env, packageId) {
  * Consolidated summary: for each iFlow in a package, fetch runtime +
  * configurations + MPLs in parallel, then return a single object.
  */
-async function getPackageSummary(env, packageId, { mplTop = 20, mplStatus = null, mplDateFrom = null } = {}) {
+async function getPackageSummary(env, packageId, { mplTop = 20, mplStatus = null, mplDateFrom = null, mplDateTo = null } = {}) {
     const cacheKey = buildSummaryCacheKey(env, packageId, {
         mode: 'summary',
         mplTop,
         mplStatus,
         mplDateFrom,
+        mplDateTo,
         includeConfigurations: true
     });
     const cached = getCacheEntry(packageSummaryCache, cacheKey);
@@ -295,7 +300,8 @@ async function getPackageSummary(env, packageId, { mplTop = 20, mplStatus = null
         includeConfigurations: true,
         mplTop,
         mplStatus,
-        mplDateFrom
+        mplDateFrom,
+        mplDateTo
     });
 
     setCacheEntry(packageSummaryCache, cacheKey, enriched, PACKAGE_SUMMARY_TTL_MS);
@@ -358,18 +364,37 @@ async function getConfigurations(env, artifactId) {
 /**
  * Get Message Processing Logs for a given integration flow.
  */
-async function getMessageProcessingLogs(env, iflowId, { top = 20, status = null, dateFrom = null, dateTo = null } = {}) {
-    let filter = `IntegrationFlowName eq '${iflowId}'`;
-    if (status) {
-        filter += ` and Status eq '${status}'`;
+/**
+ * Convert any parseable date to an OData v2 datetime literal body
+ * ('YYYY-MM-DDTHH:MM:SS', UTC, no suffix). Throws on invalid input so a
+ * user-supplied value can never be spliced into a $filter unparsed.
+ */
+function toODataDateTime(value) {
+    const ms = new Date(value).getTime();
+    if (!Number.isFinite(ms)) {
+        const err = new Error(`Invalid date: ${String(value).slice(0, 40)}`);
+        err.statusCode = 400;
+        throw err;
     }
+    return new Date(ms).toISOString().slice(0, 19);
+}
+
+/** Quote a value as an OData string literal (single quotes doubled). */
+function odataString(value) {
+    return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+async function getMessageProcessingLogs(env, iflowId, { top = 20, status = null, dateFrom = null, dateTo = null } = {}) {
+    let filter = `IntegrationFlowName eq ${odataString(iflowId)}`;
+    if (status) {
+        filter += ` and Status eq ${odataString(String(status).toUpperCase())}`;
+    }
+    // Both bounds apply to LogStart: "messages that started inside the range".
     if (dateFrom) {
-        // OData v2 datetime literal requires 'YYYY-MM-DDTHH:MM:SS' without timezone suffix
-        const dateFromOdata = String(dateFrom).replace(/\.\d+Z?$/, '').replace('Z', '');
-        filter += ` and LogStart ge datetime'${dateFromOdata}'`;
+        filter += ` and LogStart ge datetime'${toODataDateTime(dateFrom)}'`;
     }
     if (dateTo) {
-        filter += ` and LogEnd le datetime'${dateTo}'`;
+        filter += ` and LogStart le datetime'${toODataDateTime(dateTo)}'`;
     }
 
     const data = await cpiGet(env, '/api/v1/MessageProcessingLogs', {
@@ -453,6 +478,43 @@ async function getCustomHeaderProperties(env, messageGuid) {
 /**
  * Get message store entries (run steps) — the log text for a message.
  */
+/**
+ * List the attachments of an MPL (metadata only).
+ * Returns [{ id, name, contentType, size }].
+ */
+async function getMessageAttachments(env, messageGuid) {
+    const data = await cpiGet(env, `/api/v1/MessageProcessingLogs('${encodeURIComponent(messageGuid)}')/Attachments`, { $format: 'json' });
+    const results = (data.d && data.d.results) || data.results || [];
+    return results
+        .map(a => ({
+            id: a.Id || '',
+            name: a.Name || '',
+            contentType: a.ContentType || '',
+            size: Number(a.PayloadSize) || 0
+        }))
+        .filter(a => a.id);
+}
+
+/**
+ * Fetch one attachment's raw content as a UTF-8 string.
+ * Server-side only: callers must never forward this to the browser or logs.
+ * Rejects (axios maxContentLength) if the body exceeds maxBytes.
+ */
+async function getMessageAttachmentContent(env, attachmentId, { maxBytes = 1024 * 1024 } = {}) {
+    const { host } = envConfig(env);
+    const token = await getToken(env);
+    const res = await axios.get(
+        `${host}/api/v1/MessageProcessingLogAttachments('${encodeURIComponent(attachmentId)}')/$value`,
+        {
+            headers: { Authorization: `Bearer ${token}` },
+            responseType: 'arraybuffer',
+            maxContentLength: maxBytes,
+            timeout: 30000
+        }
+    );
+    return Buffer.from(res.data).toString('utf8');
+}
+
 async function getMessageStoreEntries(env, messageGuid) {
     try {
         const data = await cpiGet(env, `/api/v1/MessageProcessingLogs('${encodeURIComponent(messageGuid)}')/Runs`);
@@ -594,5 +656,8 @@ module.exports = {
     getMessageErrorInfo,
     getCustomHeaderProperties,
     getMessageStoreEntries,
-    getMessageDetail
+    getMessageDetail,
+    getMessageAttachments,
+    getMessageAttachmentContent,
+    toODataDateTime
 };

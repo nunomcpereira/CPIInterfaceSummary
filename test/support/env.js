@@ -16,3 +16,13 @@ process.env.TEST_CLIENT_SECRET = 'test-client-secret';
 
 process.env.OPENAI_API_KEY = '';
 process.env.LLM_API_KEY = '';
+// dotenv never overrides variables that are already set, so blank these to keep
+// a developer's .env (e.g. a real OPENAI_BASE_URL) out of the tests.
+process.env.OPENAI_BASE_URL = '';
+process.env.OPENAI_API_BASE = '';
+process.env.OPENAI_MODEL = '';
+process.env.LLM_DISABLE_THINKING = process.env.LLM_DISABLE_THINKING || '';
+process.env.PACKAGE_NAME_PREFIX = process.env.PACKAGE_NAME_PREFIX || '';
+process.env.ALLOW_INSECURE_TLS = '';
+// Never touch the developer's real insight cache: one throwaway dir per test process.
+process.env.INSIGHT_CACHE_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'cpi-insight-cache-'));

@@ -21,7 +21,8 @@ A web dashboard for monitoring SAP Cloud Integration (CPI) interfaces across mul
 ## Features
 
 - **Environment Overview** – Select from the environments declared in `ENVIRONMENTS`
-- **Message Processing Logs (MPLs)** – View latest messages with status, timestamps, sender/receiver, filterable by status
+- **Message Processing Logs (MPLs)** – View latest messages with status, timestamps, sender/receiver, filterable by status and by time range: presets (last 5 min … last month) or a **custom date/time range** (`&timerange=custom&from=<ISO>&to=<ISO>`, shareable via URL)
+- **AI insights with attachment context** – For failed messages, the server also reads the MPL's attachments, extracts only troubleshooting information (exceptions, faults, HTTP errors, "caused by"…), redacts secrets and adds a condensed summary to the AI prompt. Attachment content is never shown in the browser, written to logs or sent raw to the LLM; the UI only shows counts. Attachment sizes are checked before download and the summary is hard-capped (see `ATTACHMENT_*` in `.env.example`). To troubleshoot why an attachment wasn't used, set `LLM_LOG_ATTACHMENT_DETAILS=true` (debug only): `llm.log` then gets a per-attachment report with skip reasons, extracted findings and previews
 - **External Parameters** – View runtime configurations (externalized parameters) of deployed iFlows
 - **Variables** – Inspect runtime variables of deployed artifacts
 - **Runtime Info** – See deployment status, version, deployed by/on

@@ -851,18 +851,6 @@ const Components = (() => {
             `<option value="${esc(opt.value)}"${urlStatus === opt.value ? ' selected' : ''}>${esc(opt.label)}</option>`
         ).join('');
 
-        const timeRangeOptions = [
-            { value: '1d', label: 'Last Day' },
-            { value: '', label: 'All time' },
-            { value: '5m', label: 'Last 5m' },
-            { value: '1h', label: 'Last Hour' },
-            { value: '1w', label: 'Last Week' },
-            { value: '1M', label: 'Last Month' }
-        ];
-
-        const timeRangeOptionsHtml = timeRangeOptions.map(opt =>
-            `<option value="${esc(opt.value)}"${urlTimeRange === opt.value ? ' selected' : ''}>${esc(opt.label)}</option>`
-        ).join('');
 
         let html = `
             <div class="filters-bar">
@@ -872,12 +860,7 @@ const Components = (() => {
                         ${statusOptionsHtml}
                     </select>
                 </div>
-                <div class="filter-group">
-                    <label for="mplTimeRange">Time range</label>
-                    <select id="mplTimeRange">
-                        ${timeRangeOptionsHtml}
-                    </select>
-                </div>
+                ${timeRangeFieldHtml('', urlTimeRange, filters.from, filters.to)}
                 <div class="filter-group">
                     <label for="mplTop">Per flow</label>
                     <input type="number" id="mplTop" value="20" min="1" max="100" style="width:60px"/>
@@ -910,9 +893,11 @@ const Components = (() => {
             btn.addEventListener('click', () => {
                 const status = container.querySelector('#mplStatus').value;
                 const top = parseInt(container.querySelector('#mplTop').value) || 20;
-                const timerange = container.querySelector('#mplTimeRange').value;
-                const dateFrom = timeRangeToDateFrom(timerange);
-                onRefresh({ status, top, timerange, dateFrom });
+                const range = readTimeRange(container, '');
+                const errorEl = container.querySelector('#mplRangeError');
+                if (errorEl) errorEl.textContent = range.error || '';
+                if (range.error) return;
+                onRefresh({ status, top, ...range });
             });
         }
 
@@ -927,7 +912,6 @@ const Components = (() => {
             container.querySelector(`#mplFilter${CSS.escape(def.slug)}`)
         ]));
         const statusSelect = container.querySelector('#mplStatus');
-        const timeRangeSelect = container.querySelector('#mplTimeRange');
 
         function applyMplFilters() {
             const fGuid = (filterGuid ? filterGuid.value : '').toLowerCase().trim();
@@ -936,7 +920,7 @@ const Components = (() => {
                 def.slug,
                 (additionalFilterInputs[def.slug] ? additionalFilterInputs[def.slug].value : '').toLowerCase().trim()
             ]));
-            const cutoff = timeRangeToDateFrom(timeRangeSelect ? timeRangeSelect.value : '');
+            const bounds = timeRangeBounds(readTimeRange(container, ''));
 
             container.querySelectorAll('.mpl-row').forEach(row => {
                 const guid       = (row.dataset.guid || '').toLowerCase();
@@ -951,7 +935,8 @@ const Components = (() => {
                     const rowValue = (row.getAttribute(`data-filter-${def.slug}`) || '').toLowerCase();
                     return rowValue.includes(currentFilter);
                 });
-                const matchTime = !cutoff || (logStart && parseTs(logStart) >= new Date(cutoff).getTime());
+                const ts = logStart ? parseTs(logStart) : 0;
+                const matchTime = (!bounds.fromMs || ts >= bounds.fromMs) && (!bounds.toMs || ts <= bounds.toMs);
 
                 const show = matchGuid && matchMessageType && matchAdditional && matchTime;
                 row.style.display = show ? '' : 'none';
@@ -966,7 +951,8 @@ const Components = (() => {
             const currentStatus = statusSelect ? statusSelect.value : '';
             const currentMessage = filterGuid ? filterGuid.value.trim() : '';
             const currentMessageType = filterMessageType ? filterMessageType.value.trim() : '';
-            const currentTimeRange = timeRangeSelect ? timeRangeSelect.value : '';
+            const currentRange = readTimeRange(container, '');
+            const currentTimeRange = currentRange.timerange;
             const currentAdditionalFilters = Object.fromEntries(additionalFilterDefs.map(def => [
                 def.slug,
                 additionalFilterInputs[def.slug] ? additionalFilterInputs[def.slug].value.trim() : ''
@@ -978,6 +964,8 @@ const Components = (() => {
                 messagetype: currentMessageType,
                 mplid: '',
                 timerange: currentTimeRange,
+                from: currentRange.from,
+                to: currentRange.to,
                 additionalFilters: currentAdditionalFilters
             });
         }
@@ -1000,19 +988,15 @@ const Components = (() => {
         }
 
         // Wire time range dropdown — client-side filter + URL sync
-        if (timeRangeSelect) {
-            timeRangeSelect.addEventListener('change', () => {
-                applyMplFilters();
-                syncFiltersToUrl();
-                if (onRefresh) {
-                    const status = container.querySelector('#mplStatus').value;
-                    const top = parseInt(container.querySelector('#mplTop').value) || 20;
-                    const timerange = timeRangeSelect.value;
-                    const dateFrom = timeRangeToDateFrom(timerange);
-                    onRefresh({ status, top, timerange, dateFrom });
-                }
-            });
-        }
+        wireTimeRangeField(container, '', (range) => {
+            applyMplFilters();
+            syncFiltersToUrl();
+            if (onRefresh) {
+                const status = container.querySelector('#mplStatus').value;
+                const top = parseInt(container.querySelector('#mplTop').value) || 20;
+                onRefresh({ status, top, ...range });
+            }
+        });
 
         // Apply client-side filters immediately if URL had filter values
         if (urlMessage || urlMessageType || urlTimeRange || Object.values(urlAdditionalFilters).some(Boolean)) {
@@ -1245,7 +1229,7 @@ const Components = (() => {
                         dhtml += `<div class="detail-section ai-insight-section" id="ai-insight-${esc(guid)}">
                             <div class="ai-insight-card" style="border-left-color:var(--color-text-light)">
                                 <div class="ai-insight-header">🤖 AI Insight</div>
-                                <div class="ai-insight-body"><div class="inline-spinner"></div> <em>Analyzing with AI…</em></div>
+                                <div class="ai-insight-body"><div class="inline-spinner"></div> <em>Checking attachments and analyzing with AI…</em></div>
                             </div>
                         </div>`;
                     }
@@ -1263,11 +1247,14 @@ const Components = (() => {
                                     errorMessage: aiErrorText,
                                     iflowName: row.dataset.iflow || '',
                                     status: mplStatus,
-                                    messageGuid: guid
+                                    messageGuid: guid,
+                                    // All-environments view has no single env: use the row's.
+                                    env: row.dataset.env || env || ''
                                 });
                                 section.innerHTML = `<div class="ai-insight-card">
                                     <div class="ai-insight-header">🤖 AI Insight</div>
                                     <div class="ai-insight-body">${formatAiText(res.insight)}</div>
+                                    ${attachmentNoteHtml(res.attachments)}
                                 </div>`;
                             } catch (aiErr) {
                                 section.innerHTML = `<div class="ai-insight-card ai-error">AI unavailable: ${esc(aiErr.message)}</div>`;
@@ -1279,6 +1266,15 @@ const Components = (() => {
                 }
             });
         });
+    }
+
+    /** Footnote with attachment counts only: attachment content is never sent to the browser. */
+    function attachmentNoteHtml(stats) {
+        if (!stats || !stats.total) return '';
+        const parts = [`${stats.checked} of ${stats.total} attachment(s) checked`];
+        if (stats.withFindings) parts.push(`troubleshooting info found in ${stats.withFindings}`);
+        if (stats.skipped) parts.push(`${stats.skipped} skipped (size/type limits)`);
+        return `<div class="ai-insight-attachments">📎 ${esc(parts.join(' · '))}</div>`;
     }
 
     /** Format AI text (newlines to <br>, bullet points) */
@@ -1586,17 +1582,6 @@ const Components = (() => {
             `<option value="${esc(opt.value)}">${esc(opt.label)}</option>`
         ).join('');
 
-        const timeRangeOptions = [
-            { value: '1d', label: 'Last Day' },
-            { value: '', label: 'All time' },
-            { value: '5m', label: 'Last 5m' },
-            { value: '1h', label: 'Last Hour' },
-            { value: '1w', label: 'Last Week' },
-            { value: '1M', label: 'Last Month' }
-        ];
-        const timeRangeOptionsHtml = timeRangeOptions.map(opt =>
-            `<option value="${esc(opt.value)}"${urlTimeRange === opt.value ? ' selected' : ''}>${esc(opt.label)}</option>`
-        ).join('');
 
         let html = `
             <div class="filters-bar">
@@ -1604,10 +1589,7 @@ const Components = (() => {
                     <label for="mplStatusAll">Status</label>
                     <select id="mplStatusAll">${statusOptionsHtml}</select>
                 </div>
-                <div class="filter-group">
-                    <label for="mplTimeRangeAll">Time range</label>
-                    <select id="mplTimeRangeAll">${timeRangeOptionsHtml}</select>
-                </div>
+                ${timeRangeFieldHtml('All', urlTimeRange, filters.from, filters.to)}
                 <div class="filter-group">
                     <label for="mplEnvFilter">Environment</label>
                     <select id="mplEnvFilter">
@@ -1646,7 +1628,6 @@ const Components = (() => {
             container.querySelector(`#mplFilter${CSS.escape(def.slug)}All`)
         ]));
         const statusSelect = container.querySelector('#mplStatusAll');
-        const timeRangeSelect = container.querySelector('#mplTimeRangeAll');
         const envSelect = container.querySelector('#mplEnvFilter');
 
         function applyFilters() {
@@ -1688,15 +1669,9 @@ const Components = (() => {
             if (el) el.addEventListener('change', applyFilters);
         });
 
-        if (timeRangeSelect) {
-            timeRangeSelect.addEventListener('change', () => {
-                if (onRefresh) {
-                    const timerange = timeRangeSelect.value;
-                    const dateFrom = timeRangeToDateFrom(timerange);
-                    onRefresh({ timerange, dateFrom });
-                }
-            });
-        }
+        wireTimeRangeField(container, 'All', (range) => {
+            if (onRefresh) onRefresh(range);
+        });
 
         if (urlMessage || urlMessageType || Object.values(urlAdditionalFilters).some(Boolean)) {
             applyFilters();
@@ -1926,6 +1901,115 @@ const Components = (() => {
 
     function cmpDate(a, b) {
         return parseTs(a) - parseTs(b);
+    }
+
+    // ── Time range control (presets + custom date/time range) ──
+
+    const TIME_RANGE_OPTIONS = [
+        { value: '1d', label: 'Last Day' },
+        { value: '', label: 'All time' },
+        { value: '5m', label: 'Last 5m' },
+        { value: '1h', label: 'Last Hour' },
+        { value: '1w', label: 'Last Week' },
+        { value: '1M', label: 'Last Month' },
+        { value: 'custom', label: 'Custom range…' }
+    ];
+
+    /** ISO string → value for <input type="datetime-local"> (local time, minutes). */
+    function isoToLocalInput(iso) {
+        if (!iso) return '';
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return '';
+        const pad = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    /** <input type="datetime-local"> value (local time) → ISO string, or ''. */
+    function localInputToIso(value) {
+        if (!value) return '';
+        const d = new Date(value);
+        return isNaN(d.getTime()) ? '' : d.toISOString();
+    }
+
+    function timeRangeFieldHtml(suffix, selected, from, to) {
+        const isCustom = selected === 'custom';
+        const optionsHtml = TIME_RANGE_OPTIONS.map(opt =>
+            `<option value="${esc(opt.value)}"${selected === opt.value ? ' selected' : ''}>${esc(opt.label)}</option>`
+        ).join('');
+        return `
+                <div class="filter-group">
+                    <label for="mplTimeRange${suffix}">Time range</label>
+                    <select id="mplTimeRange${suffix}">${optionsHtml}</select>
+                </div>
+                <div class="filter-group custom-range" id="mplCustomRange${suffix}"${isCustom ? '' : ' hidden'}>
+                    <label for="mplFrom${suffix}">From</label>
+                    <input type="datetime-local" id="mplFrom${suffix}" class="search-input-dark" value="${esc(isoToLocalInput(from))}"/>
+                    <label for="mplTo${suffix}">To</label>
+                    <input type="datetime-local" id="mplTo${suffix}" class="search-input-dark" value="${esc(isoToLocalInput(to))}"/>
+                    <button type="button" class="btn btn-outline btn-sm" id="mplRangeApply${suffix}">Apply</button>
+                    <span class="custom-range-error" id="mplRangeError${suffix}" role="alert"></span>
+                </div>`;
+    }
+
+    /**
+     * Read the time range control. Returns { timerange, dateFrom, dateTo, from, to }
+     * plus `error` when a custom range is incomplete or inverted.
+     */
+    function readTimeRange(container, suffix) {
+        const select = container.querySelector(`#mplTimeRange${suffix}`);
+        const timerange = select ? select.value : '';
+        if (timerange !== 'custom') {
+            return { timerange, dateFrom: timeRangeToDateFrom(timerange), dateTo: '', from: '', to: '' };
+        }
+        const fromInput = container.querySelector(`#mplFrom${suffix}`);
+        const toInput = container.querySelector(`#mplTo${suffix}`);
+        const from = localInputToIso(fromInput ? fromInput.value : '');
+        const to = localInputToIso(toInput ? toInput.value : '');
+        let error = '';
+        if (!from && !to) error = 'Pick a start and/or end date.';
+        else if (from && to && from > to) error = '"From" must be before "To".';
+        return { timerange, dateFrom: from, dateTo: to, from, to, error };
+    }
+
+    /** Millisecond bounds for client-side filtering (0 = open-ended). */
+    function timeRangeBounds(range) {
+        if (range.error) return { fromMs: 0, toMs: 0 };
+        return {
+            fromMs: range.dateFrom ? new Date(range.dateFrom).getTime() : 0,
+            toMs: range.dateTo ? new Date(range.dateTo).getTime() : 0
+        };
+    }
+
+    /**
+     * Presets apply immediately; "Custom range…" reveals From/To and waits for Apply.
+     * onApply receives the readTimeRange() result.
+     */
+    function wireTimeRangeField(container, suffix, onApply) {
+        const select = container.querySelector(`#mplTimeRange${suffix}`);
+        const panel = container.querySelector(`#mplCustomRange${suffix}`);
+        const apply = container.querySelector(`#mplRangeApply${suffix}`);
+        const errorEl = container.querySelector(`#mplRangeError${suffix}`);
+        if (!select) return;
+
+        select.addEventListener('change', () => {
+            const isCustom = select.value === 'custom';
+            if (panel) panel.hidden = !isCustom;
+            if (errorEl) errorEl.textContent = '';
+            if (isCustom) {
+                const fromInput = container.querySelector(`#mplFrom${suffix}`);
+                if (fromInput && !fromInput.value) fromInput.focus();
+                return;
+            }
+            onApply(readTimeRange(container, suffix));
+        });
+
+        if (apply) {
+            apply.addEventListener('click', () => {
+                const range = readTimeRange(container, suffix);
+                if (errorEl) errorEl.textContent = range.error || '';
+                if (!range.error) onApply(range);
+            });
+        }
     }
 
     /** Convert a time-range key (e.g. '5m', '1h', '1w', '1M') to an ISO date string for the cutoff, or '' for no filter */

@@ -1573,6 +1573,30 @@ a.text-link:hover { text-decoration: underline; }
     line-height: 1.7;
     color: var(--color-text);
 }
+.ai-insight-attachments {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--color-border);
+    font-size: 0.75rem;
+    color: var(--color-text-light);
+}
+
+/* ── Custom MPL time range ────────────────────── */
+.filters-bar .filter-group.custom-range {
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.filters-bar .filter-group.custom-range[hidden] {
+    display: none;
+}
+.custom-range input[type="datetime-local"] {
+    width: auto;
+    min-width: 180px;
+}
+.custom-range-error {
+    font-size: 0.75rem;
+    color: var(--color-error);
+}
 
 /* ── Clickable Overview Status Cards ──────────── */
 .overview-card.clickable {

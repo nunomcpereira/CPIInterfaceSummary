@@ -61,11 +61,12 @@ const Api = (() => {
         },
 
         /** Consolidated summary (all iFlows + runtime + configs + MPLs) */
-        getPackageSummary(env, packageId, { top = 20, status = '', dateFrom = '' } = {}) {
+        getPackageSummary(env, packageId, { top = 20, status = '', dateFrom = '', dateTo = '' } = {}) {
             const params = new URLSearchParams();
             if (top) params.set('top', top);
             if (status) params.set('status', status);
             if (dateFrom) params.set('dateFrom', dateFrom);
+            if (dateTo) params.set('dateTo', dateTo);
             return request(`/api/${encodeURIComponent(env)}/package/${encodeURIComponent(packageId)}/summary?${params}`);
         },
 
@@ -86,8 +87,9 @@ const Api = (() => {
 
         // ── LLM ─────────────────────────────────
         /** AI insight on a failed MPL */
-        getMplInsight({ errorMessage, iflowName, status, messageGuid }) {
-            return post('/api/llm/mpl-insight', { errorMessage, iflowName, status, messageGuid });
+        /** env + messageGuid let the server mine the MPL attachments for extra context */
+        getMplInsight({ errorMessage, iflowName, status, messageGuid, env }) {
+            return post('/api/llm/mpl-insight', { errorMessage, iflowName, status, messageGuid, env });
         },
 
         // ── Deterministic extraction ────────────

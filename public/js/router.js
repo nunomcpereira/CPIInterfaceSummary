@@ -14,7 +14,8 @@
  *   &messagetype=<val>      → client-side SAP_MessageType filter
  *   &filter_<name>=<val>    → client-side configured custom-header filters
  *   &mplid=<guid>           → client-side MPL ID filter (alias)
- *   &timerange=<val>        → client-side + server-side time range filter (5m|1h|1w|1M)
+ *   &timerange=<val>        → client-side + server-side time range filter (5m|1h|1d|1w|1M|custom)
+ *   &from=<ISO>&to=<ISO>    → custom range bounds (only used when timerange=custom)
  *
  * Sections: overview | mpls | configurations | urls
  */
@@ -58,12 +59,14 @@ const Router = (() => {
             messagetype: params.get('messagetype') || '',
             mplid: params.get('mplid') || '',
             timerange: params.get('timerange') || '',
+            from: params.get('from') || '',
+            to: params.get('to') || '',
             additionalFilters
         };
     }
 
     /** Build a URL string from route parts */
-    function buildUrl({ package: pkg, mid, env, section, status, message, messagetype, mplid, timerange, additionalFilters = {} } = {}) {
+    function buildUrl({ package: pkg, mid, env, section, status, message, messagetype, mplid, timerange, from, to, additionalFilters = {} } = {}) {
         const params = new URLSearchParams();
         if (mid) params.set('mid', mid);
         else if (pkg) params.set('package', pkg);
@@ -74,6 +77,10 @@ const Router = (() => {
         if (messagetype) params.set('messagetype', messagetype);
         if (mplid) params.set('mplid', mplid);
         if (timerange) params.set('timerange', timerange);
+        if (timerange === 'custom') {
+            if (from) params.set('from', from);
+            if (to) params.set('to', to);
+        }
         Object.entries(additionalFilters).forEach(([name, value]) => {
             if (value) params.set(`${MPL_FILTER_PARAM_PREFIX}${slugifyFilterName(name)}`, value);
         });
@@ -82,14 +89,14 @@ const Router = (() => {
     }
 
     /** Navigate programmatically (without triggering route change) */
-    function navigate({ package: pkg, mid, env, section, status, message, messagetype, mplid, timerange, additionalFilters } = {}) {
-        const url = buildUrl({ package: pkg, mid, env, section, status, message, messagetype, mplid, timerange, additionalFilters });
+    function navigate({ package: pkg, mid, env, section, status, message, messagetype, mplid, timerange, from, to, additionalFilters } = {}) {
+        const url = buildUrl({ package: pkg, mid, env, section, status, message, messagetype, mplid, timerange, from, to, additionalFilters });
         window.history.pushState({}, '', url);
         emit();
     }
 
     /** Update only the URL (no route-change emit) – for filter syncing */
-    function replaceFilters({ status, message, messagetype, mplid, timerange, additionalFilters } = {}) {
+    function replaceFilters({ status, message, messagetype, mplid, timerange, from, to, additionalFilters } = {}) {
         const current = parse();
         const url = buildUrl({
             package: current.package,
@@ -101,6 +108,9 @@ const Router = (() => {
             messagetype,
             mplid,
             timerange,
+            // Callers that don't know about the custom range keep the current one.
+            from: from !== undefined ? from : current.from,
+            to: to !== undefined ? to : current.to,
             additionalFilters: additionalFilters || current.additionalFilters
         });
         window.history.replaceState({}, '', url);

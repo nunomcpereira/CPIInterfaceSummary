@@ -70,7 +70,9 @@ const App = (() => {
             messagetype: '',
             additional: {},
             mplid: '',
-            timerange: ''
+            timerange: '',
+            from: '',   // ISO, only for timerange === 'custom'
+            to: ''
         }
     };
 
@@ -83,6 +85,7 @@ const App = (() => {
         if (normalizeDashboardSection(section || 'overview') !== 'mpls') {
             return 'recent';
         }
+        if (filters.timerange === 'custom') return `mpls:custom:${filters.from}:${filters.to}`;
         return `mpls:${filters.timerange || 'all'}`;
     }
 
@@ -243,7 +246,13 @@ const App = (() => {
             step.status = 'completed';
             step.durationMs = performance.now() - step.startedAt;
             session.currentStep = '';
-            renderLoadingHost(session.host, session.title, session);
+            // Inline hosts (e.g. the Messages panel on refresh) are also where the
+            // final "Render …" step draws its result: redrawing the loading panel
+            // there would wipe that result and leave the spinner up forever. The
+            // next step (if any) redraws progress when it starts.
+            if (session.host === views.loading) {
+                renderLoadingHost(session.host, session.title, session);
+            }
             return result;
         } catch (err) {
             step.status = 'failed';
@@ -318,6 +327,14 @@ const App = (() => {
         return new Date(now - ms).toISOString();
     }
 
+    function describeTimeRange(filters) {
+        if (filters.timerange === 'custom') {
+            const fmt = (iso) => iso ? new Date(iso).toLocaleString() : '…';
+            return `Custom range ${fmt(filters.from)} → ${fmt(filters.to)}`;
+        }
+        return filters.timerange ? `Time range ${filters.timerange}` : 'All time';
+    }
+
     function buildSummaryOptions(section, filters = state.filters) {
         const activeSection = normalizeDashboardSection(section || 'overview');
         const apiOpts = { top: 20 };
@@ -325,6 +342,11 @@ const App = (() => {
         if (activeSection === 'mpls') {
             if (filters.status) {
                 apiOpts.status = filters.status;
+            }
+            if (filters.timerange === 'custom') {
+                if (filters.from) apiOpts.dateFrom = filters.from;
+                if (filters.to) apiOpts.dateTo = filters.to;
+                return apiOpts;
             }
             const dateFrom = timeRangeToDateFrom(filters.timerange);
             if (dateFrom) {
@@ -401,7 +423,9 @@ const App = (() => {
             messagetype: route.messagetype || '',
             additional: normalizeAdditionalFilterState(route.additionalFilters || {}),
             mplid: route.mplid || '',
-            timerange: state.section === 'mpls' ? (route.timerange || getDefaultMplTimeRange()) : (route.timerange || '')
+            timerange: state.section === 'mpls' ? (route.timerange || getDefaultMplTimeRange()) : (route.timerange || ''),
+            from: route.from || '',
+            to: route.to || ''
         };
 
         if (state.section === 'mpls' && !route.timerange) {
@@ -829,10 +853,12 @@ const App = (() => {
     }
 
     /** Re-fetch the package summary with new MPL filters and re-render MPLs tab */
-    async function reloadWithFilters({ status, top, timerange, dateFrom }) {
+    async function reloadWithFilters({ status, top, timerange, dateFrom, dateTo, from, to }) {
         // Update state filters
         state.filters.status = status || '';
         state.filters.timerange = timerange || '';
+        state.filters.from = timerange === 'custom' ? (from || '') : '';
+        state.filters.to = timerange === 'custom' ? (to || '') : '';
 
         // Silently update the URL to reflect the new filters
         Router.replaceFilters({
@@ -841,6 +867,8 @@ const App = (() => {
             messagetype: state.filters.messagetype,
             mplid: state.filters.mplid,
             timerange: state.filters.timerange,
+            from: state.filters.from,
+            to: state.filters.to,
             additionalFilters: state.filters.additional
         });
 
@@ -850,8 +878,8 @@ const App = (() => {
         });
         try {
             // Use the resolved technical packageId
-            state.iflows = await runLoadingStep(session, 'Load filtered message summary', () => Api.getPackageSummary(state.env, state.packageId || state.package, { top, status, dateFrom }), {
-                detail: timerange ? `Time range ${timerange}` : 'All time'
+            state.iflows = await runLoadingStep(session, 'Load filtered message summary', () => Api.getPackageSummary(state.env, state.packageId || state.package, { top, status, dateFrom, dateTo }), {
+                detail: describeTimeRange(state.filters)
             });
             await runLoadingStep(session, 'Render Messages', async () => {
                 Components.renderMPLs(dashContent, state.iflows, {
@@ -869,8 +897,10 @@ const App = (() => {
         }
     }
 
-    async function reloadAllWithFilters({ timerange, dateFrom }) {
+    async function reloadAllWithFilters({ timerange, dateFrom, dateTo, from, to }) {
         state.filters.timerange = timerange || '';
+        state.filters.from = timerange === 'custom' ? (from || '') : '';
+        state.filters.to = timerange === 'custom' ? (to || '') : '';
 
         Router.replaceFilters({
             status: state.filters.status,
@@ -878,6 +908,8 @@ const App = (() => {
             messagetype: state.filters.messagetype,
             mplid: state.filters.mplid,
             timerange: state.filters.timerange,
+            from: state.filters.from,
+            to: state.filters.to,
             additionalFilters: state.filters.additional
         });
 
@@ -892,9 +924,10 @@ const App = (() => {
 
             state.allEnvsData = await runLoadingStep(session, 'Load filtered environment summaries', () => Api.getAllSummaries(realEnvs, state.package, {
                 top: 20,
-                dateFrom: dateFrom || ''
+                dateFrom: dateFrom || '',
+                dateTo: dateTo || ''
             }), {
-                detail: timerange ? `Time range ${timerange}` : 'All time'
+                detail: describeTimeRange(state.filters)
             });
             allEnvsDataPackage = state.package;
             allEnvsDataScope = getAllEnvsDataScope('mpls');
@@ -941,6 +974,8 @@ const App = (() => {
                     messagetype: currentRoute.messagetype || '',
                     mplid: currentRoute.mplid || '',
                     timerange: currentRoute.timerange || getDefaultMplTimeRange(),
+                    from: currentRoute.from || '',
+                    to: currentRoute.to || '',
                     additionalFilters: currentRoute.additionalFilters || {}
                 });
             }

@@ -30,6 +30,9 @@ const OPENAI_PROJECT = process.env.OPENAI_PROJECT || '';
 const LLM_DISABLE_THINKING = ['1', 'true', 'yes', 'on']
     .includes(String(process.env.LLM_DISABLE_THINKING || '').trim().toLowerCase());
 const NO_THINK_PREFIX = LLM_DISABLE_THINKING ? '/no_think ' : '';
+// Debug: log the attachment findings block verbatim (see attachmentInsights.js).
+const LOG_ATTACHMENT_DETAILS = ['1', 'true', 'yes', 'on']
+    .includes(String(process.env.LLM_LOG_ATTACHMENT_DETAILS || '').trim().toLowerCase());
 console.log(`[LLM Service] Using model "${LLM_MODEL}" at "${LLM_API_BASE}" (OpenAI API key configured: ${!!OPENAI_API_KEY})`);
 try {
     const parsedBase = new URL(LLM_API_BASE);
@@ -115,7 +118,9 @@ function getConfiguredLlmInfo() {
 /**
  * Generic chat completion call to local LLM.
  */
-async function chatCompletion(systemPrompt, userMessage, { maxTokens = 2000, temperature = 0.3, logType = 'QUERY' } = {}) {
+// logUserMessage: what llm.log records for the user turn (defaults to the real
+// message). Lets callers keep content out of the log that still goes to the model.
+async function chatCompletion(systemPrompt, userMessage, { maxTokens = 2000, temperature = 0.3, logType = 'QUERY', logUserMessage = userMessage } = {}) {
     const start = Date.now();
     try {
         const res = await axios.post(`${LLM_API_BASE}/chat/completions`, {
@@ -141,10 +146,10 @@ async function chatCompletion(systemPrompt, userMessage, { maxTokens = 2000, tem
         const rawContent = (choice && choice.message && choice.message.content) || '';
         // Reasoning models may still emit <think>…</think> blocks; never show them.
         const content = rawContent.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-        logLlm({ type: logType, systemPrompt, userMessage, maxTokens, temperature, status: 'OK', durationMs: Date.now() - start, response: content });
+        logLlm({ type: logType, systemPrompt, userMessage: logUserMessage, maxTokens, temperature, status: 'OK', durationMs: Date.now() - start, response: content });
         return content;
     } catch (err) {
-        logLlm({ type: logType, systemPrompt, userMessage, maxTokens, temperature, status: `ERROR: ${err.message}`, durationMs: Date.now() - start, response: '' });
+        logLlm({ type: logType, systemPrompt, userMessage: logUserMessage, maxTokens, temperature, status: `ERROR: ${err.message}`, durationMs: Date.now() - start, response: '' });
         console.error('[LLM] call failed:', err.message);
         throw new Error('LLM unavailable');
     }
@@ -153,23 +158,41 @@ async function chatCompletion(systemPrompt, userMessage, { maxTokens = 2000, tem
 /**
  * Given an MPL error message, produce an insight on probable cause and resolution.
  */
-async function getMplFailureInsight(errorMessage, { iflowName = '', status = '' } = {}) {
+/**
+ * attachmentContext: optional troubleshooting findings already extracted (and
+ * redacted) from the MPL's attachments by attachmentInsights.js. It is sent to
+ * the model but never written to llm.log.
+ */
+async function getMplFailureInsight(errorMessage, { iflowName = '', status = '', attachmentContext = '' } = {}) {
+    const hasAttachments = Boolean(attachmentContext && attachmentContext.trim());
     const systemPrompt = `${NO_THINK_PREFIX}You are an SAP Cloud Integration (CPI) expert. 
 You analyze message processing log errors and provide concise, actionable insights.
 Focus on:
 - What the error means in plain language
 - Probable root cause
-- Suggested resolution steps
-Keep your answer under 150 words. Use bullet points.`;
+- Suggested resolution steps${hasAttachments ? `
+You may also receive troubleshooting findings extracted from the message's attachments.
+Use them to sharpen the root cause, but describe them in your own words: never quote
+attachment content verbatim and never repeat identifiers, payload data or personal data from it.` : ''}
+Keep your answer under ${hasAttachments ? 200 : 150} words. Use bullet points.`;
 
-    const userMsg = `${NO_THINK_PREFIX}Integration Flow: ${iflowName || 'unknown'}
+    const baseMsg = `${NO_THINK_PREFIX}Integration Flow: ${iflowName || 'unknown'}
 Status: ${status || 'FAILED'}
 Error Message:
-${errorMessage}
+${errorMessage}`;
+    const ask = '\n\nProvide an insight on this failure and suggest resolution steps.';
 
-Provide an insight on this failure and suggest resolution steps.`;
+    const attachmentBlock = hasAttachments
+        ? `\n\nTroubleshooting findings from the message attachments (for analysis only, do not quote):\n<<<\n${attachmentContext}\n>>>`
+        : '';
+    const loggedBlock = !hasAttachments ? ''
+        : LOG_ATTACHMENT_DETAILS ? attachmentBlock
+        : `\n\n[attachment findings omitted from log: ${attachmentContext.split('\n').length} line(s); set LLM_LOG_ATTACHMENT_DETAILS=true to log them]`;
 
-    return chatCompletion(systemPrompt, userMsg, { logType: 'MPL_INSIGHT' });
+    return chatCompletion(systemPrompt, baseMsg + attachmentBlock + ask, {
+        logType: 'MPL_INSIGHT',
+        logUserMessage: baseMsg + loggedBlock + ask
+    });
 }
 
 /**
@@ -241,7 +264,24 @@ function extractURLsAndClient(parameters) {
     return { urls, sapClient };
 }
 
+/**
+ * Debug-only: write the per-attachment diagnostic report as its own llm.log
+ * entry (also when the insight is served from cache and no LLM call happens).
+ */
+function logAttachmentReport({ env = '', messageGuid = '', iflowName = '', report = '' } = {}) {
+    if (!LOG_ATTACHMENT_DETAILS || !report) return;
+    const ts = new Date().toISOString();
+    const line = `\n${'═'.repeat(80)}\n[${ts}]  ATTACHMENTS\n`
+        + `Message: ${env} / ${iflowName || '?'} / ${messageGuid}\n`
+        + `${redactSensitive(report)}\n`;
+    try {
+        fs.appendFileSync(LOG_PATH, line, { encoding: 'utf-8', mode: 0o600 });
+    } catch { /* ignore write errors */ }
+}
+
 module.exports = {
+    redactSensitive,
+    logAttachmentReport,
     getConfiguredLlmInfo,
     getMplFailureInsight,
     extractURLsAndClient
