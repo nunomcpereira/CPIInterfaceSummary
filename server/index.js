@@ -7,6 +7,14 @@
  */
 
 require('dotenv').config();
+
+// Opt-in escape hatch for networks that re-sign TLS (corporate proxies, self-signed
+// tenants). Disables certificate validation for ALL outbound HTTPS calls in this
+// process (CPI, OAuth, LLM). Prefer NODE_EXTRA_CA_CERTS when the CA is available.
+if (String(process.env.ALLOW_INSECURE_TLS || '').trim().toLowerCase() === 'true') {
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    console.warn('[Security] ALLOW_INSECURE_TLS=true – TLS certificate validation is DISABLED for all outbound requests.');
+}
 const express = require('express');
 const path = require('path');
 const cors = require('cors');
@@ -85,6 +93,14 @@ const MPL_ADDITIONAL_FILTERS = (() => {
     const parsed = parseConfiguredList(process.env.MPL_SEARCH_ADDITIONAL_FILTERS);
     return parsed.length ? [...new Set(parsed)] : DEFAULT_MPL_ADDITIONAL_FILTERS;
 })();
+// Optional package-name prefix filter for the package directory (e.g. "FER").
+// Empty = show every package. Case-insensitive.
+const PACKAGE_NAME_PREFIX = String(process.env.PACKAGE_NAME_PREFIX || '').trim().toLowerCase();
+function matchesPackagePrefix(packageName) {
+    if (!packageName) return false;
+    return !PACKAGE_NAME_PREFIX || packageName.toLowerCase().startsWith(PACKAGE_NAME_PREFIX);
+}
+
 const UI_CONFIG = {
     showPackageOverviewHealth: parseOptionalBoolean(process.env.SHOW_PACKAGE_OVERVIEW_HEALTH, true),
     showPackageEnvironmentOverviewHealth: parseOptionalBoolean(process.env.SHOW_PACKAGE_ENVIRONMENT_OVERVIEW_HEALTH, true),
@@ -224,64 +240,58 @@ app.get('/api/environments', (_req, res) => {
 app.get('/api/packages', async (_req, res) => {
     const docsEnabled = csvRows.length > 0;
     const configuredEnv = getFirstConfiguredEnv();
+    const packagesByKey = new Map();
+    const stripHtml = value => (value || '').replace(/<[^>]*>/g, '').trim();
 
-    if (docsEnabled) {
-        const packages = csvRows.map(r => ({
-            packageName: r.packageName,
-            midReferences: r.midReferences,
-            qDocsLink: r.qDocsLink,
-            jiraReferences: r.jiraReferences,
+    // 1) CSV rows first: they carry MID / QDocs / JIRA metadata.
+    csvRows.forEach(row => {
+        const packageName = (row.packageName || '').trim();
+        if (!matchesPackagePrefix(packageName)) return;
+        const key = packageName.toLowerCase();
+        if (packagesByKey.has(key)) return;
+        packagesByKey.set(key, {
+            packageName,
+            midReferences: row.midReferences || '',
+            qDocsLink: row.qDocsLink || '',
+            jiraReferences: row.jiraReferences || '',
             description: ''
-        }));
-
-        // Best-effort: enrich with descriptions from first configured CPI environment
-        try {
-            if (configuredEnv) {
-                const cpiPackages = await cpiApi.listAllPackages(configuredEnv);
-                const descMap = new Map(cpiPackages.map(p => [p.name.toLowerCase(), p]));
-                packages.forEach(pkg => {
-                    const entry = descMap.get(pkg.packageName.toLowerCase());
-                    if (entry) {
-                        const strippedDesc = (entry.description || '').replace(/<[^>]*>/g, '').trim();
-                        pkg.description = entry.shortText || strippedDesc || '';
-                    }
-                });
-            }
-        } catch { /* ignore – descriptions will just be empty */ }
-
-        packages.sort((left, right) => left.packageName.localeCompare(right.packageName));
-        return res.json({ docsEnabled, packages });
-    }
-
-    if (!configuredEnv) {
-        return res.json({ docsEnabled, packages: [] });
-    }
-
-    try {
-        const cpiPackages = await cpiApi.listAllPackages(configuredEnv);
-        const uniquePackages = new Map();
-        cpiPackages.forEach(pkg => {
-            const packageName = (pkg.name || pkg.id || '').trim();
-            if (!packageName) return;
-            if (uniquePackages.has(packageName.toLowerCase())) return;
-            const strippedDesc = (pkg.description || '').replace(/<[^>]*>/g, '').trim();
-            uniquePackages.set(packageName.toLowerCase(), {
-                packageName,
-                midReferences: '',
-                qDocsLink: '',
-                jiraReferences: '',
-                description: pkg.shortText || strippedDesc || ''
-            });
         });
+    });
 
-        const packages = [...uniquePackages.values()]
-            .sort((left, right) => left.packageName.localeCompare(right.packageName));
-
-        res.json({ docsEnabled, packages });
-    } catch (err) {
-        console.error(`[${configuredEnv}] list packages fallback error:`, err.message);
-        res.status(502).json({ error: err.message });
+    // 2) Merge CPI packages: fill descriptions for CSV rows, add CPI-only packages.
+    if (configuredEnv) {
+        try {
+            const cpiPackages = await cpiApi.listAllPackages(configuredEnv);
+            cpiPackages.forEach(pkg => {
+                const packageName = (pkg.name || pkg.id || '').trim();
+                if (!matchesPackagePrefix(packageName)) return;
+                const key = packageName.toLowerCase();
+                const description = pkg.shortText || stripHtml(pkg.description) || '';
+                const existing = packagesByKey.get(key);
+                if (existing) {
+                    if (!existing.description) existing.description = description;
+                    return;
+                }
+                packagesByKey.set(key, {
+                    packageName,
+                    midReferences: '',
+                    qDocsLink: '',
+                    jiraReferences: '',
+                    description
+                });
+            });
+        } catch (err) {
+            console.error(`[${configuredEnv}] list packages error:`, err.message);
+            // With CSV data we can still serve a (description-less) directory.
+            if (!docsEnabled) {
+                return res.status(502).json({ error: err.message });
+            }
+        }
     }
+
+    const packages = [...packagesByKey.values()]
+        .sort((left, right) => left.packageName.localeCompare(right.packageName));
+    return res.json({ docsEnabled, packages });
 });
 
 // ── Resolve MID → Package Name ──────────────────

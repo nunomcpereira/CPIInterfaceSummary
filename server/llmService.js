@@ -25,6 +25,11 @@ const LLM_MODEL = OPENAI_MODEL
     || (OPENAI_API_KEY ? 'gpt-4.1-mini' : 'local-model');
 const OPENAI_ORGANIZATION = process.env.OPENAI_ORGANIZATION || '';
 const OPENAI_PROJECT = process.env.OPENAI_PROJECT || '';
+// For local reasoning models (e.g. Qwen3 via LM Studio): send enable_thinking=false
+// and prefix prompts with /no_think. Leave off for OpenAI, which may reject the field.
+const LLM_DISABLE_THINKING = ['1', 'true', 'yes', 'on']
+    .includes(String(process.env.LLM_DISABLE_THINKING || '').trim().toLowerCase());
+const NO_THINK_PREFIX = LLM_DISABLE_THINKING ? '/no_think ' : '';
 console.log(`[LLM Service] Using model "${LLM_MODEL}" at "${LLM_API_BASE}" (OpenAI API key configured: ${!!OPENAI_API_KEY})`);
 try {
     const parsedBase = new URL(LLM_API_BASE);
@@ -119,7 +124,8 @@ async function chatCompletion(systemPrompt, userMessage, { maxTokens = 2000, tem
             ],
             max_tokens: maxTokens,
             stream: false,
-            temperature
+            temperature,
+            ...(LLM_DISABLE_THINKING ? { enable_thinking: false } : {})
         }, {
             headers: {
                 'Content-Type': 'application/json',
@@ -130,7 +136,9 @@ async function chatCompletion(systemPrompt, userMessage, { maxTokens = 2000, tem
             timeout: 300000
         });
         const choice = res.data.choices && res.data.choices[0];
-        const content = (choice && choice.message && choice.message.content) || '';
+        const rawContent = (choice && choice.message && choice.message.content) || '';
+        // Reasoning models may still emit <think>…</think> blocks; never show them.
+        const content = rawContent.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
         logLlm({ type: logType, systemPrompt, userMessage, maxTokens, temperature, status: 'OK', durationMs: Date.now() - start, response: content });
         return content;
     } catch (err) {
@@ -144,7 +152,7 @@ async function chatCompletion(systemPrompt, userMessage, { maxTokens = 2000, tem
  * Given an MPL error message, produce an insight on probable cause and resolution.
  */
 async function getMplFailureInsight(errorMessage, { iflowName = '', status = '' } = {}) {
-    const systemPrompt = `You are an SAP Cloud Integration (CPI) expert. 
+    const systemPrompt = `${NO_THINK_PREFIX}You are an SAP Cloud Integration (CPI) expert. 
 You analyze message processing log errors and provide concise, actionable insights.
 Focus on:
 - What the error means in plain language
@@ -152,7 +160,7 @@ Focus on:
 - Suggested resolution steps
 Keep your answer under 150 words. Use bullet points.`;
 
-    const userMsg = `Integration Flow: ${iflowName || 'unknown'}
+    const userMsg = `${NO_THINK_PREFIX}Integration Flow: ${iflowName || 'unknown'}
 Status: ${status || 'FAILED'}
 Error Message:
 ${errorMessage}

@@ -421,8 +421,9 @@ const App = (() => {
 
     // ── Package Directory (landing) ──────────────
 
-    const PKG_CACHE_KEY = 'cpi_pkg_directory_v2';
-    const PKG_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours
+    // v3: directory now merges CSV + CPI-only packages; bump key to drop stale v2 caches.
+    const PKG_CACHE_KEY = 'cpi_pkg_directory_v3';
+    const PKG_CACHE_TTL = 30 * 60 * 1000; // 30 minutes
 
     async function showPackageList() {
         // Try localStorage cache first (24 h TTL)

@@ -154,6 +154,7 @@ LLM_MODEL=local-model
 
 If `OPENAI_API_KEY` is set, the service defaults to the hosted OpenAI endpoint and uses `OPENAI_MODEL` when provided.
 If you want to use a local OpenAI-compatible server instead (LM Studio, Ollama, etc.), leave `OPENAI_API_KEY` unset and set `LLM_API_BASE` (and `LLM_MODEL`) explicitly — an explicit `LLM_API_BASE` is what turns the feature on for local setups.
+For local reasoning models (e.g. Qwen3), set `LLM_DISABLE_THINKING=true` to send `enable_thinking: false` and prefix prompts with `/no_think`. Any `<think>…</think>` blocks in replies are always stripped.
 
 ### 4. Start the server
 
@@ -256,6 +257,7 @@ For backend changes, restart the server after editing files in `server/`.
 - The backend server acts as a proxy – **credentials never reach the browser**
 - OAuth tokens are cached server-side until near expiry
 - The `.env` file with secrets is excluded from git via `.gitignore`
+- TLS certificates are validated by default. Behind a TLS-intercepting proxy, set `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`. As a last resort, `ALLOW_INSECURE_TLS=true` disables certificate validation for all outbound calls; never use it in production
 - For production deployment, consider adding authentication to the app itself (e.g., passport.js, SAP BTP App Router)
 
 ## License

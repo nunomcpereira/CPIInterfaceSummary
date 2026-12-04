@@ -70,9 +70,11 @@ Copy `.env.example` to `.env`. Each CPI environment needs four variables:
 <ENV>_CPI_HOST, <ENV>_TOKEN_URL, <ENV>_CLIENT_ID, <ENV>_CLIENT_SECRET
 ```
 
-Optional LLM config: `LLM_API_BASE`, `LLM_MODEL`, `LLM_API_KEY`.
+Optional LLM config: `LLM_API_BASE`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_DISABLE_THINKING` (local reasoning models: `enable_thinking:false` + `/no_think`; `<think>` blocks are always stripped).
 
-Other options: `PORT` (default 50900), `MODE=DEBUG` (verbose debug logging), `SUMMARY_CONCURRENCY` (max concurrent CPI API calls when building package summaries, default 3).
+Package directory (`/api/packages`) merges `docsAndTags.csv` rows with CPI packages from the first configured env (CSV metadata wins; CPI-only packages are added). `PACKAGE_NAME_PREFIX` (e.g. `FER`) optionally filters both sources. Browser caches the directory for 30 min (`cpi_pkg_directory_v3`).
+
+Other options: `PORT` (default 50900), `MODE=DEBUG` (verbose debug logging), `SUMMARY_CONCURRENCY` (max concurrent CPI API calls when building package summaries, default 3), `ALLOW_INSECURE_TLS=true` (sets `NODE_TLS_REJECT_UNAUTHORIZED=0` process-wide at startup; off by default — prefer `NODE_EXTRA_CA_CERTS`).
 
 ### Data files
 
