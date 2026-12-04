@@ -17,10 +17,12 @@ if (String(process.env.ALLOW_INSECURE_TLS || '').trim().toLowerCase() === 'true'
 }
 const express = require('express');
 const path = require('path');
+const fs = require('fs');
 const cors = require('cors');
 const cpiApi = require('./cpiApi');
 const llmService = require('./llmService');
 const insightCache = require('./insightCache');
+const { logSafe } = require('./logSafe');
 const performanceLogger = require('./performanceLogger');
 
 const app = express();
@@ -93,6 +95,20 @@ const MPL_ADDITIONAL_FILTERS = (() => {
     const parsed = parseConfiguredList(process.env.MPL_SEARCH_ADDITIONAL_FILTERS);
     return parsed.length ? [...new Set(parsed)] : DEFAULT_MPL_ADDITIONAL_FILTERS;
 })();
+// Remove HTML tags from CPI package descriptions.
+// Character scan instead of a tag regex: anything between "<" and ">" is
+// dropped, and a stray "<" or ">" can never survive (no "<scr<b>ipt>" tricks).
+function stripHtml(value) {
+    let out = '';
+    let inTag = false;
+    for (const ch of String(value || '')) {
+        if (ch === '<') inTag = true;
+        else if (ch === '>') inTag = false;
+        else if (!inTag) out += ch;
+    }
+    return out.trim();
+}
+
 // Optional package-name prefix filter for the package directory (e.g. "FER").
 // Empty = show every package. Case-insensitive.
 const PACKAGE_NAME_PREFIX = String(process.env.PACKAGE_NAME_PREFIX || '').trim().toLowerCase();
@@ -123,7 +139,7 @@ function validateEnv(req, res, next) {
 // client, so internal details (hosts, stack traces, upstream error bodies)
 // don't leak into browser-visible responses.
 function sendError(res, statusCode, logPrefix, err, genericMessage) {
-    console.error(logPrefix, err.message);
+    console.error('%s %s', logSafe(logPrefix), logSafe(err.message));
     res.status(statusCode).json({ error: genericMessage });
 }
 
@@ -241,7 +257,6 @@ app.get('/api/packages', async (_req, res) => {
     const docsEnabled = csvRows.length > 0;
     const configuredEnv = getFirstConfiguredEnv();
     const packagesByKey = new Map();
-    const stripHtml = value => (value || '').replace(/<[^>]*>/g, '').trim();
 
     // 1) CSV rows first: they carry MID / QDocs / JIRA metadata.
     csvRows.forEach(row => {
@@ -281,7 +296,7 @@ app.get('/api/packages', async (_req, res) => {
                 });
             });
         } catch (err) {
-            console.error(`[${configuredEnv}] list packages error:`, err.message);
+            console.error('[%s] list packages error: %s', logSafe(configuredEnv), logSafe(err.message));
             // With CSV data we can still serve a (description-less) directory.
             if (!docsEnabled) {
                 return res.status(502).json({ error: err.message });
@@ -334,7 +349,7 @@ app.get('/api/:env/resolve-package/:nameOrId', validateEnv, async (req, res) => 
         const result = await cpiApi.resolvePackageId(req.env, req.params.nameOrId);
         res.json(result);
     } catch (err) {
-        console.error(`[${req.env}] resolve-package error:`, err.message);
+        console.error('[%s] resolve-package error: %s', logSafe(req.env), logSafe(err.message));
         res.status(404).json({ error: err.message });
     }
 });
@@ -351,7 +366,7 @@ app.get('/api/:env/package-health/:nameOrId', validateEnv, async (req, res) => {
         });
         res.json({ packageId, packageName, summary });
     } catch (err) {
-        console.error(`[${req.env}] package health error:`, err.message);
+        console.error('[%s] package health error: %s', logSafe(req.env), logSafe(err.message));
         res.status(502).json({ error: err.message });
     }
 });
@@ -362,7 +377,7 @@ app.get('/api/:env/packages', validateEnv, async (req, res) => {
         const data = await cpiApi.listAllPackages(req.env);
         res.json(data);
     } catch (err) {
-        console.error(`[${req.env}] list packages error:`, err.message);
+        console.error('[%s] list packages error: %s', logSafe(req.env), logSafe(err.message));
         res.status(502).json({ error: err.message });
     }
 });
@@ -373,7 +388,7 @@ app.get('/api/:env/package/:packageId', validateEnv, async (req, res) => {
         const data = await cpiApi.getPackage(req.env, req.params.packageId);
         res.json(data);
     } catch (err) {
-        console.error(`[${req.env}] package error:`, err.message);
+        console.error('[%s] package error: %s', logSafe(req.env), logSafe(err.message));
         res.status(502).json({ error: err.message });
     }
 });
@@ -384,7 +399,7 @@ app.get('/api/:env/package/:packageId/iflows', validateEnv, async (req, res) => 
         const data = await cpiApi.getPackageIflows(req.env, req.params.packageId);
         res.json(data);
     } catch (err) {
-        console.error(`[${req.env}] package iflows error:`, err.message);
+        console.error('[%s] package iflows error: %s', logSafe(req.env), logSafe(err.message));
         res.status(502).json({ error: err.message });
     }
 });
@@ -404,7 +419,7 @@ app.get('/api/:env/package/:packageId/summary', validateEnv, async (req, res) =>
         }
         res.json(data);
     } catch (err) {
-        console.error(`[${req.env}] package summary error:`, err.message);
+        console.error('[%s] package summary error: %s', logSafe(req.env), logSafe(err.message));
         res.status(502).json({ error: err.message });
     }
 });
@@ -423,7 +438,7 @@ app.get('/api/:env/mpl-detail/:messageGuid', validateEnv, async (req, res) => {
         insightCache.updateMplDetail(req.params.messageGuid, iflowName, errMsg || null);
         res.json(data);
     } catch (err) {
-        console.error(`[${req.env}] mpl detail error:`, err.message);
+        console.error('[%s] mpl detail error: %s', logSafe(req.env), logSafe(err.message));
         res.status(502).json({ error: err.message });
     }
 });
@@ -541,8 +556,11 @@ app.get('/api/:env/mpls/:iflowId', validateEnv, async (req, res) => {
 });
 
 // ── Fallback: SPA routing ───────────────────────
+// index.html is read once at startup and served from memory, so this
+// catch-all never touches the filesystem per request.
+const INDEX_HTML = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
 app.get('*', (_req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+    res.type('html').send(INDEX_HTML);
 });
 
 const bootstrapStartedAt = process.hrtime.bigint();

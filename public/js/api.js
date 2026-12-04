@@ -45,19 +45,19 @@ const Api = (() => {
 
         // ── CPI packages from environment ───────
         /** List all packages from a CPI environment (with id + name) */
-        listEnvPackages(env) { return request(`/api/${env}/packages`); },
+        listEnvPackages(env) { return request(`/api/${encodeURIComponent(env)}/packages`); },
 
         /**
          * Resolve a package name (or id) to { packageId, packageName }
          * on a specific CPI environment.
          */
         resolvePackageId(env, nameOrId) {
-            return request(`/api/${env}/resolve-package/${encodeURIComponent(nameOrId)}`);
+            return request(`/api/${encodeURIComponent(env)}/resolve-package/${encodeURIComponent(nameOrId)}`);
         },
 
         /** Get package metadata */
         getPackage(env, packageId) {
-            return request(`/api/${env}/package/${encodeURIComponent(packageId)}`);
+            return request(`/api/${encodeURIComponent(env)}/package/${encodeURIComponent(packageId)}`);
         },
 
         /** Consolidated summary (all iFlows + runtime + configs + MPLs) */
@@ -66,7 +66,7 @@ const Api = (() => {
             if (top) params.set('top', top);
             if (status) params.set('status', status);
             if (dateFrom) params.set('dateFrom', dateFrom);
-            return request(`/api/${env}/package/${encodeURIComponent(packageId)}/summary?${params}`);
+            return request(`/api/${encodeURIComponent(env)}/package/${encodeURIComponent(packageId)}/summary?${params}`);
         },
 
         /** Lightweight health summary used on the environment selector */
@@ -74,14 +74,14 @@ const Api = (() => {
             const params = new URLSearchParams();
             if (top) params.set('top', top);
             if (dateFrom) params.set('dateFrom', dateFrom);
-            return request(`/api/${env}/package-health/${encodeURIComponent(packageName)}?${params}`);
+            return request(`/api/${encodeURIComponent(env)}/package-health/${encodeURIComponent(packageName)}?${params}`);
         },
 
         // ── MPL detail ──────────────────────────
         /** Get full MPL detail: error info + custom headers + run steps */
         getMplDetail(env, messageGuid, iflowName) {
             const params = iflowName ? `?iflow=${encodeURIComponent(iflowName)}` : '';
-            return request(`/api/${env}/mpl-detail/${encodeURIComponent(messageGuid)}${params}`);
+            return request(`/api/${encodeURIComponent(env)}/mpl-detail/${encodeURIComponent(messageGuid)}${params}`);
         },
 
         // ── LLM ─────────────────────────────────
@@ -136,14 +136,14 @@ const Api = (() => {
         },
 
         // ── Individual artifacts (secondary) ────
-        getIflow(env, iflowId) { return request(`/api/${env}/iflow/${encodeURIComponent(iflowId)}`); },
-        getRuntime(env, id) { return request(`/api/${env}/runtime/${encodeURIComponent(id)}`); },
-        getConfigurations(env, id) { return request(`/api/${env}/configurations/${encodeURIComponent(id)}`); },
+        getIflow(env, iflowId) { return request(`/api/${encodeURIComponent(env)}/iflow/${encodeURIComponent(iflowId)}`); },
+        getRuntime(env, id) { return request(`/api/${encodeURIComponent(env)}/runtime/${encodeURIComponent(id)}`); },
+        getConfigurations(env, id) { return request(`/api/${encodeURIComponent(env)}/configurations/${encodeURIComponent(id)}`); },
         getMPLs(env, iflowId, { top = 20, status = '' } = {}) {
             const p = new URLSearchParams();
             if (top) p.set('top', top);
             if (status) p.set('status', status);
-            return request(`/api/${env}/mpls/${encodeURIComponent(iflowId)}?${p}`);
+            return request(`/api/${encodeURIComponent(env)}/mpls/${encodeURIComponent(iflowId)}?${p}`);
         }
     };
 })();

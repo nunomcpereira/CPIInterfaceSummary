@@ -10,9 +10,10 @@
  */
 
 const axios = require('axios');
+const { logSafe } = require('./logSafe');
 
 // ── Token cache per environment ─────────────────
-const tokenCache = {};  // { ENV: { token, expiresAt } }
+const tokenCache = new Map();  // ENV -> { token, expiresAt }
 const packageListCache = new Map();
 const packageResolveCache = new Map();
 const packageSummaryCache = new Map();
@@ -208,7 +209,7 @@ function envConfig(env) {
  * Caches tokens until 60 s before expiry.
  */
 async function getToken(env) {
-    const cached = tokenCache[env];
+    const cached = tokenCache.get(env);
     if (cached && cached.expiresAt > Date.now()) {
         return cached.token;
     }
@@ -222,7 +223,7 @@ async function getToken(env) {
 
     const token = res.data.access_token;
     const expiresIn = (res.data.expires_in || 3600) * 1000;
-    tokenCache[env] = { token, expiresAt: Date.now() + expiresIn - 60000 };
+    tokenCache.set(env, { token, expiresAt: Date.now() + expiresIn - 60000 });
     return token;
 }
 
@@ -410,14 +411,14 @@ async function getMessageProcessingLogs(env, iflowId, { top = 20, status = null,
 async function getMessageErrorInfo(env, messageGuid) {
     try {
         const data = await cpiGet(env, `/api/v1/MessageProcessingLogs('${encodeURIComponent(messageGuid)}')/ErrorInformation`);
-        console.log(`[${env}] ErrorInformation raw response for ${messageGuid}:`, JSON.stringify(data).substring(0, 500));
+        console.log('[%s] ErrorInformation raw response for %s: %s', logSafe(env), logSafe(messageGuid), logSafe(JSON.stringify(data).substring(0, 500)));
         const d = data.d || data;
         // CPI may return the error text in various fields
         const message = d.Message || d.message || '';
         if (message) return { message };
 
         // Fallback: try fetching the $value stream (CPI ErrorInformation is a media resource)
-        console.log(`[${env}] ErrorInformation.Message was empty, trying $value endpoint…`);
+        console.log('[%s] ErrorInformation.Message was empty, trying $value endpoint…', logSafe(env));
         const { host } = envConfig(env);
         const token = await getToken(env);
         const valRes = await axios.get(
@@ -425,10 +426,10 @@ async function getMessageErrorInfo(env, messageGuid) {
             { headers: { Authorization: `Bearer ${token}`, Accept: 'text/plain' }, timeout: 30000 }
         );
         const valText = typeof valRes.data === 'string' ? valRes.data : JSON.stringify(valRes.data);
-        console.log(`[${env}] ErrorInformation $value (${valText.length} chars):`, valText.substring(0, 300));
+        console.log('[%s] ErrorInformation $value (%d chars): %s', logSafe(env), valText.length, logSafe(valText.substring(0, 300)));
         return { message: valText || '' };
     } catch (err) {
-        console.error(`[${env}] ErrorInformation request failed for ${messageGuid}:`, err.message);
+        console.error('[%s] ErrorInformation request failed for %s: %s', logSafe(env), logSafe(messageGuid), logSafe(err.message));
         return { message: '' };
     }
 }

@@ -577,7 +577,7 @@ const App = (() => {
 
             // Description block: prefer ShortText, fall back to stripped Description
             const shortText = pkg && pkg.ShortText ? pkg.ShortText.trim() : '';
-            const plainDesc = pkg && pkg.Description ? pkg.Description.replace(/<[^>]*>/g, '').trim() : '';
+            const plainDesc = pkg && pkg.Description ? Components.stripHtml(pkg.Description) : '';
             const descLine = shortText || plainDesc;
             if (descLine) {
                 parts.push(`<div style="font-size:0.92rem;color:var(--color-text-secondary);margin-bottom:8px">${escHtml(descLine)}</div>`);

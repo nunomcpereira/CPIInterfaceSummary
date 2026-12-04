@@ -11,6 +11,11 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY server ./server
 COPY public ./public
+# Run as the image's unprivileged "node" user. Code stays root-owned (read-only
+# for the app); only /app itself is writable, for llm.log and the SQLite
+# WAL/SHM files created next to the mounted insight_cache.db.
+RUN chown node:node /app
+USER node
 
 EXPOSE 50900
 CMD ["node", "server/index.js"]

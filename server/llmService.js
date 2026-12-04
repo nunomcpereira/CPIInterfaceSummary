@@ -58,11 +58,13 @@ if (!(LOG_PATH === APP_ROOT || LOG_PATH.startsWith(APP_ROOT + path.sep))) {
 // touching disk, not just protected by file permissions (0600 below is
 // defense-in-depth for whatever survives redaction, not the primary control).
 const SENSITIVE_PATTERNS = [
-    /(authorization\s*:?\s*bearer\s+)[a-z0-9._-]+/gi,
-    /(api[_-]?key["'\s:=]+)[^\s"',;]{6,}/gi,
-    /(password["'\s:=]+)[^\s"',;]{4,}/gi,
-    /(secret["'\s:=]+)[^\s"',;]{6,}/gi,
-    /(token["'\s:=]+)[^\s"',;]{10,}/gi,
+    // Separator runs are bounded ({1,10}) and the value class excludes ":" / "="
+    // so the two adjacent quantifiers can't overlap and backtrack polynomially.
+    /(authorization[ \t]{0,10}:?[ \t]{0,10}bearer[ \t]{1,10})[a-z0-9._-]+/gi,
+    /(api[_-]?key["'\s:=]{1,10})[^\s"',;:=]{6,}/gi,
+    /(password["'\s:=]{1,10})[^\s"',;:=]{4,}/gi,
+    /(secret["'\s:=]{1,10})[^\s"',;:=]{6,}/gi,
+    /(token["'\s:=]{1,10})[^\s"',;:=]{10,}/gi,
 ];
 
 function redactSensitive(text) {

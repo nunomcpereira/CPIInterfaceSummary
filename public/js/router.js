@@ -30,11 +30,15 @@ const Router = (() => {
     /** Parse current URL search params into a route object */
     function parse() {
         const params = new URLSearchParams(window.location.search);
-        const additionalFilters = {};
+        // Keys come from the URL: use a prototype-less object and only accept
+        // slug-shaped names (see slugifyFilterName), so "__proto__" & co. can't
+        // be written.
+        const additionalFilters = Object.create(null);
         params.forEach((value, key) => {
-            if (key.startsWith(MPL_FILTER_PARAM_PREFIX) && value) {
-                additionalFilters[key.slice(MPL_FILTER_PARAM_PREFIX.length)] = value;
-            }
+            if (!key.startsWith(MPL_FILTER_PARAM_PREFIX) || !value) return;
+            const filterName = key.slice(MPL_FILTER_PARAM_PREFIX.length);
+            if (!/^[a-z0-9]+$/.test(filterName)) return;
+            Object.defineProperty(additionalFilters, filterName, { value, enumerable: true, writable: true, configurable: true });
         });
         if (!additionalFilters.idtech && params.get('idtech')) {
             additionalFilters.idtech = params.get('idtech');

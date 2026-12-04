@@ -23,6 +23,19 @@ const Components = (() => {
 
     // ── Helpers ──────────────────────────────────
 
+    // Character scan instead of a tag regex: anything between "<" and ">" is
+    // dropped, and a stray "<" or ">" can never survive (no "<scr<b>ipt>" tricks).
+    function stripHtml(value) {
+        let out = '';
+        let inTag = false;
+        for (const ch of String(value || '')) {
+            if (ch === '<') inTag = true;
+            else if (ch === '>') inTag = false;
+            else if (!inTag) out += ch;
+        }
+        return out.trim();
+    }
+
     function esc(str) {
         if (!str) return '';
         return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -422,7 +435,7 @@ const Components = (() => {
                     <a class="package-row" href="${Router.buildUrl({ package: p.packageName })}" data-pkg="${esc(p.packageName)}">
                         <div class="package-row-left">
                             <div class="package-row-name">${esc(p.packageName)}</div>
-                            ${p.description ? `<div class="package-row-desc">${esc(p.description.replace(/<[^>]*>/g, ''))}</div>` : ''}
+                            ${p.description ? `<div class="package-row-desc">${esc(stripHtml(p.description))}</div>` : ''}
                         </div>
                         <div class="package-row-meta">
                             ${mids ? `<span class="package-mid">${esc(mids)}</span>` : ''}
@@ -1945,6 +1958,7 @@ const Components = (() => {
     // ── Public API ───────────────────────────────
 
     return {
+        stripHtml,
         renderBreadcrumb,
         renderPackageList,
         renderEnvironmentHealthDashboard,

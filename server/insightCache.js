@@ -12,6 +12,7 @@
 const crypto = require('crypto');
 const path   = require('path');
 const fs     = require('fs');
+const { logSafe } = require('./logSafe');
 
 const DB_PATH = path.join(__dirname, '..', 'insight_cache.db');
 
@@ -159,7 +160,7 @@ function get(errorMessage, iflowName) {
         }
     }
 
-    console.log(`[Cache] MISS hash=${hash.substring(0, 12)}…  norm="${norm.substring(0, 80)}…"`);
+    console.log('[Cache] MISS hash=%s…  norm="%s…"', hash.substring(0, 12), logSafe(norm.substring(0, 80)));
     return null;
 }
 
